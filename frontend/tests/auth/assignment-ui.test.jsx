@@ -11,31 +11,52 @@ import Page from "@/app/candidate/onboarding/page";
 const show = () => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })}><Page /></QueryClientProvider>);
 beforeEach(() => { vi.clearAllMocks(); s.api = true; });
 afterEach(cleanup);
-it("requires explicit role selection then assigns using no supplied user identity", async () => {
-  s.request.mockResolvedValueOnce({ data: { state: "select_role", roles: [{ code: "CSR-FRESHER", title: "Customer Sales Representative (Fresher)" }] } }).mockResolvedValueOnce({ data: { state: "assigned", interviewId: "fictional" } });
-  show(); const select = await screen.findByRole("button", { name: /Select Role:/ }); expect(select.getAttribute("aria-pressed")).toBe("false");
-  fireEvent.click(select); fireEvent.click(screen.getByRole("button", { name: "Continue to Interview" }));
+
+it("displays only Experienced FE Closer (never CSR Fresher) and assigns FE-CLOSER", async () => {
+  s.request
+    .mockResolvedValueOnce({
+      data: {
+        state: "select_role",
+        roles: [
+          { code: "FE-CLOSER", title: "Experienced FE Closer", description: "FE Closer role", track: "EXPERIENCED_FE_CLOSER" },
+          { code: "CSR-FRESHER", title: "Customer Sales Representative (Fresher)", description: "Fresher role", track: "CSR_FRESHER" },
+        ],
+      },
+    })
+    .mockResolvedValueOnce({ data: { state: "assigned", interviewId: "fictional" } });
+  show();
+  const select = await screen.findByRole("button", { name: "Select Role: Experienced FE Closer" });
+  expect(select.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByText(/Customer Sales Representative/i)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Continue to Interview" }));
   await waitFor(() => expect(s.replace).toHaveBeenCalledWith("/candidate/interview"));
-  expect(s.request).toHaveBeenLastCalledWith("/interviews/initial", { method: "POST", body: { roleCode: "CSR-FRESHER" } });
+  expect(s.request).toHaveBeenLastCalledWith("/interviews/initial", { method: "POST", body: { roleCode: "FE-CLOSER" } });
 });
+
 it("uses explicit application selection instead of guessing a track", async () => {
   s.request.mockResolvedValue({ data: { state: "select_application", applications: [{ id: "app", title: "Existing role", status: "APPLICATION_RECEIVED" }] } }); show();
   const select = await screen.findByRole("button", { name: /Select Role:/ }); expect(select.getAttribute("aria-pressed")).toBe("false");
   fireEvent.click(select); fireEvent.click(screen.getByRole("button", { name: "Continue to Interview" }));
   await waitFor(() => expect(s.request).toHaveBeenLastCalledWith("/interviews/initial", { method: "POST", body: { applicationId: "app" } }));
 });
+
 it("reuses an assigned interview without asking for another role", async () => { s.request.mockResolvedValue({ data: { state: "assigned", interviewId: "existing" } }); show(); await waitFor(() => expect(s.replace).toHaveBeenCalledWith("/candidate/interview")); expect(screen.queryByRole("combobox")).toBeNull(); });
 it("never calls the API in demo mode", async () => { s.api = false; show(); await waitFor(() => expect(s.replace).toHaveBeenCalledWith("/candidate/interview")); expect(s.request).not.toHaveBeenCalled(); });
-it("preserves the selected role and choices after assignment fails", async () => {
-  s.request.mockResolvedValueOnce({ data: { state: "select_role", roles: [{ code: "CSR-FRESHER", title: "Fresher", description: "Sales opportunity", track: "CSR_FRESHER" }] } }).mockRejectedValueOnce(new Error("Temporarily unavailable"));
-  show(); fireEvent.click(await screen.findByRole("button", { name: "Select Role: Fresher" }));
+
+it("preserves the selected FE-CLOSER role and choices after assignment fails", async () => {
+  s.request
+    .mockResolvedValueOnce({ data: { state: "select_role", roles: [{ code: "FE-CLOSER", title: "Experienced FE Closer", description: "FE Closer", track: "EXPERIENCED_FE_CLOSER" }] } })
+    .mockRejectedValueOnce(new Error("Temporarily unavailable"));
+  show();
+  const select = await screen.findByRole("button", { name: "Select Role: Experienced FE Closer" });
+  expect(select.getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "Continue to Interview" }));
   await waitFor(() => expect(s.request).toHaveBeenCalledTimes(2));
   await waitFor(() => expect(screen.getByRole("button", { name: "Continue to Interview" }).disabled).toBe(false));
-  expect(screen.getByRole("button", { name: "Select Role: Fresher" }).getAttribute("aria-pressed")).toBe("true");
+  expect(select.getAttribute("aria-pressed")).toBe("true");
   expect(s.replace).not.toHaveBeenCalled();
   s.request.mockResolvedValueOnce({ data: { state: "assigned", interviewId: "existing" } });
   fireEvent.click(screen.getByRole("button", { name: "Continue to Interview" }));
   await waitFor(() => expect(s.replace).toHaveBeenCalledWith("/candidate/interview"));
-  expect(s.request).toHaveBeenLastCalledWith("/interviews/initial", { method: "POST", body: { roleCode: "CSR-FRESHER" } });
+  expect(s.request).toHaveBeenLastCalledWith("/interviews/initial", { method: "POST", body: { roleCode: "FE-CLOSER" } });
 });

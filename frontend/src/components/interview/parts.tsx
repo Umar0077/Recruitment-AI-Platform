@@ -35,6 +35,7 @@ export function CameraPreview({
   name,
   micOn = true,
   camOn = true,
+  camState,
   compact,
   label = "Camera preview",
   className,
@@ -44,6 +45,7 @@ export function CameraPreview({
   name?: string;
   micOn?: boolean;
   camOn?: boolean;
+  camState?: "active" | "off" | "disconnected" | "permission_revoked";
   compact?: boolean;
   label?: string;
   className?: string;
@@ -51,8 +53,18 @@ export function CameraPreview({
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
-    if (ref.current) ref.current.srcObject = stream ?? null;
+    const next = stream ?? null;
+    if (ref.current && ref.current.srcObject !== next) {
+      ref.current.srcObject = next;
+      if (next) void ref.current.play?.().catch(() => undefined);
+    }
   }, [stream]);
+  const offMessage =
+    camState === "permission_revoked"
+      ? "Camera permission revoked"
+      : camState === "disconnected"
+        ? "Camera disconnected"
+        : "Camera is off";
   return (
     <div className={cn("relative overflow-hidden rounded-2xl border border-subtle bg-gradient-to-b from-ink-800 to-ink-950", className)} aria-label={label} role="img">
       {stream && camOn ? (
@@ -68,9 +80,9 @@ export function CameraPreview({
               {!compact && <span className="text-xs">{simulated ? "Camera preview (simulated)" : "Camera preview"}</span>}
             </div>
           ) : (
-            <div className="relative flex flex-col items-center gap-2 text-fg-muted">
-              <VideoOff className="size-7" aria-hidden />
-              {!compact && <span className="text-xs">Camera is off</span>}
+            <div className="relative flex flex-col items-center gap-2 px-3 text-center text-fg-muted">
+              <VideoOff className="size-7 text-amber-400" aria-hidden />
+              {!compact && <span className="text-xs">{offMessage}</span>}
             </div>
           )}
         </div>

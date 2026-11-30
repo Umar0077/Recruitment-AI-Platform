@@ -16,6 +16,7 @@ export function useTextToSpeech() {
   const [voices, setVoices] = useState<TTSVoice[]>([]);
   const [status, setStatus] = useState<TTSStatus>("preparing");
   const voiceId = useAudioSettings((s) => s.voiceId);
+  const ttsVoiceName = useAudioSettings((s) => s.ttsVoiceName);
   const rate = useAudioSettings((s) => s.rate);
   const pitch = useAudioSettings((s) => s.pitch);
   const lang = useAudioSettings((s) => s.lang);
@@ -53,8 +54,14 @@ export function useTextToSpeech() {
     };
   }, [tts, lang]);
 
-  // Saved voice if it exists on this device, otherwise the best-ranked English voice.
-  const voice = useMemo(() => voices.find((v) => v.id === voiceId) ?? voices[0], [voices, voiceId]);
+  // Configured admin voice (or local voiceId) if installed on this device, otherwise best-ranked English voice.
+  const voice = useMemo(
+    () =>
+      (ttsVoiceName ? voices.find((v) => v.name === ttsVoiceName || v.id === ttsVoiceName) : undefined) ??
+      voices.find((v) => v.id === voiceId) ??
+      voices[0],
+    [voices, voiceId, ttsVoiceName],
+  );
 
   const speak = useCallback(
     async (text: string): Promise<SpeakResult> => {

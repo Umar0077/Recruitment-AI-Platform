@@ -5,7 +5,8 @@
 import Link from "@/components/navigation/link";
 import { useState } from "react";
 import { useParams } from "next/navigation";
-import { ArrowLeft, ClipboardCheck, Printer, Video } from "lucide-react";
+import { ArrowLeft, ClipboardCheck, Printer, RefreshCw, Video } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { BrandMark } from "@/components/ui/brand";
 import { Badge, CandidateAvatar, CardHeader, Field, GlassCard, Pill, SkeletonPage, SkeletonTable } from "@/components/ui/primitives";
@@ -13,7 +14,8 @@ import { EmptyState, PageHeader } from "@/components/ui/states";
 import { ScoreBar } from "@/components/admin/widgets";
 import { ApiErrorPanel } from "@/components/api/query-state";
 import { ApiRecruitmentBadge, ApiReviewBadge } from "./common";
-import { useApplication, useAssessment, useAssessments, useInterviewDetail, useInterviews } from "@/lib/data/queries";
+import { useAuth } from "@/lib/auth/auth-provider";
+import { useApplication, useAssessment, useAssessments, useInterviewDetail, useInterviews, useRetryAssessment, useTriggerAssessment } from "@/lib/data/queries";
 import { ASSESSMENT_STATUS, TRACK_LABEL } from "@/lib/api/labels";
 import { BRAND } from "@/lib/brand";
 import { exportAssessmentReportPdf } from "@/lib/report-pdf";
@@ -21,11 +23,34 @@ import { formatDateTime, formatMinutes } from "@/lib/utils";
 import { AssessmentAnalysis } from "./assessment-analysis";
 
 export function ApiAssessmentsList() {
-  const list = useInterviews({ status: "SUBMITTED", limit: 50, sortBy: "submittedAt", sortDir: "desc" });
+  const { profile } = useAuth();
+  const canViewArchived = !!profile?.roles.some((r) => r === "SUPER_ADMIN" || r === "HR_MANAGER");
+  const [showArchived, setShowArchived] = useState(false);
+  const list = useInterviews({
+    status: "SUBMITTED",
+    limit: 50,
+    sortBy: "submittedAt",
+    sortDir: "desc",
+    ...(canViewArchived && showArchived ? { archived: true } : {}),
+  });
   const rows = list.data?.items ?? [];
   return (
     <div>
-      <PageHeader title="AI Assessments" description="Evidence-based diagnostics for submitted interviews. HR makes the final decision." />
+      <PageHeader
+        title="AI Assessments"
+        description={
+          showArchived
+            ? "Archived assessment reports for deleted/anonymized historical candidates (read-only audit view)."
+            : "Evidence-based diagnostics for active submitted interviews. HR makes the final decision."
+        }
+        actions={
+          canViewArchived ? (
+            <Button variant={showArchived ? "primary" : "secondary"} onClick={() => setShowArchived((v) => !v)}>
+              {showArchived ? "Viewing Archived" : "Archived Records"}
+            </Button>
+          ) : undefined
+        }
+      />
       <Link className="mt-3 inline-block text-sm underline" href="/admin/assessments/rubrics">Reference rubric management & AI usage</Link>
       {list.isError ? (
         <GlassCard className="mt-6"><ApiErrorPanel error={list.error} onRetry={() => void list.refetch()} /></GlassCard>
@@ -57,6 +82,8 @@ export function ApiAssessmentsList() {
 /** Route param is the interview id (same as demo mode). */
 export function ApiAssessmentDetail() {
   const { id } = useParams<{ id: string }>();
+  const { profile } = useAuth();
+  const canReview = !!profile?.permissions.includes("interviews:review");
   const iv = useInterviewDetail(id);
   const app = useApplication(iv.data?.applicationId);
   const reports = useAssessments(id);
@@ -64,6 +91,8 @@ export function ApiAssessmentDetail() {
   const [draftDirty, setDraftDirty] = useState(false);
   const reportId = reports.data?.reports.find(r => r.id === selectedReport)?.id ?? reports.data?.reports[0]?.id;
   const report = useAssessment(reportId);
+  const retryMutation = useRetryAssessment(id);
+  const triggerMutation = useTriggerAssessment(id);
   if (iv.isPending || reports.isPending) return <SkeletonPage />;
   if (iv.isError) return <ApiErrorPanel error={iv.error} onRetry={() => void iv.refetch()} />;
   if (reports.isError) return <ApiErrorPanel error={reports.error} onRetry={() => void reports.refetch()} />;
@@ -83,6 +112,26 @@ export function ApiAssessmentDetail() {
       <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-3">
         <Button variant="ghost" size="sm" asChild><Link href={`/admin/interviews/${d.interviewId}`}><ArrowLeft />Back to interview</Link></Button>
         <div className="flex flex-wrap gap-2">
+          {canReview && d.status === "SUBMITTED" && (!r || ["PENDING", "FAILED"].includes(r.status)) && (
+            <Button
+              variant="secondary"
+              loading={retryMutation.isPending || triggerMutation.isPending}
+              onClick={() => {
+                const action = r ? retryMutation.mutateAsync(r.id) : triggerMutation.mutateAsync(d.interviewId);
+                void action
+                  .then((updated) => {
+                    void reports.refetch();
+                    void report.refetch();
+                    if (updated?.status === "COMPLETED") toast.success("AI assessment completed.");
+                    else if (updated?.failureReason) toast.info(`Assessment status: ${updated.failureReason.replaceAll("_", " ")}`);
+                  })
+                  .catch((err) => toast.error(err instanceof Error ? err.message : "Failed to run assessment"));
+              }}
+            >
+              <RefreshCw className="size-4" />
+              {r ? "Retry AI Assessment" : "Generate AI Assessment"}
+            </Button>
+          )}
           <Button
             variant="secondary"
             onClick={() => exportAssessmentReportPdf({ reference: d.reference, candidateName: d.candidate.fullName, hasUnsavedDraft: draftDirty })}

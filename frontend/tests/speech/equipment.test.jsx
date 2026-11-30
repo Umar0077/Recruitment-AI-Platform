@@ -17,7 +17,6 @@ vi.mock("@/components/candidate/shell", () => ({ CandidateShell: ({ children }) 
 vi.mock("@/components/ui/primitives", () => ({ GlassCard: ({ children }) => <div>{children}</div>, CardHeader: ({ title }) => <h2>{title}</h2> }));
 vi.mock("@/components/interview/voice-controls", () => ({ LiveLevelMeter: () => null }));
 vi.mock("@/components/interview/parts", () => ({ CameraPreview: () => null }));
-vi.mock("@/components/interview/audio-settings", () => ({ AudioSettingsPanel: ({ onTestVoice, testDisabled }) => <button disabled={testDisabled} onClick={() => onTestVoice("Fictional settings sample")}>Settings voice sample</button> }));
 
 const deferred = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return { promise, resolve }; };
 let media, instances;
@@ -63,7 +62,7 @@ describe("equipment checks release local resources", () => {
     render(<Equipment />);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Run speech check" })); });
     expect(screen.getByRole("button", { name: "Test Interviewer Voice" }).disabled).toBe(true);
-    expect(screen.getByRole("button", { name: "Settings voice sample" }).disabled).toBe(true);
+    expect(screen.queryByText(/Audio settings/i)).toBeNull();
     expect(screen.getByRole("button", { name: "Record 5-second test" }).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Test Interviewer Voice" })); expect(mocks.tts.speak).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Cancel speech check" }));
@@ -74,7 +73,7 @@ describe("equipment checks release local resources", () => {
     const view = render(<Equipment />);
     fireEvent.click(screen.getByRole("button", { name: "Record 5-second test" }));
     const recorder = instances[0], delayedStop = recorder.onstop;
-    expect(screen.getByRole("button", { name: "Settings voice sample" }).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "Test Interviewer Voice" }).disabled).toBe(true);
     expect(screen.getByRole("button", { name: "Run speech check" }).disabled).toBe(true);
     view.unmount();
     await act(async () => { delayedStop(); vi.advanceTimersByTime(6000); });

@@ -3,8 +3,9 @@
 import Link from "@/components/navigation/link";
 import { useEffect, useMemo, useState } from "react";
 import { useParams } from "next/navigation";
-import { MessageSquarePlus, RefreshCw, UserRound } from "lucide-react";
+import { Film, MessageSquarePlus, RefreshCw, UserRound } from "lucide-react";
 import { toast } from "sonner";
+import { apiRequest } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
 import { Badge, CandidateAvatar, CardHeader, Field, GlassCard, Label, Pill, SearchInput, SkeletonPage, Textarea } from "@/components/ui/primitives";
 import { Select, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/overlays";
@@ -27,7 +28,71 @@ export function ApiInterviewReview() {
   const iv = useInterviewDetail(id);
   const app = useApplication(iv.data?.applicationId);
   const assessments = useAssessments(iv.data?.status === "SUBMITTED" ? id : undefined);
-  const [tab, setTab] = useState("summary");
+  const [recSummary, setRecSummary] = useState<{
+    count: number;
+    totalSegments: number;
+    mediaAvailableCount: number;
+    partial: boolean;
+    totalDurationSec: number;
+    totalSizeBytes: number;
+    cameraStatus: string | null;
+    cameraPermission: string | null;
+    lastUploadAt: string | null;
+    interruptionCount: number;
+    connectionFailureCount: number;
+    latestUploadStatus: string | null;
+  } | null>(null);
+  const [tab, setTab] = useState(() => {
+    if (typeof window === "undefined") return "summary";
+    const t = new URLSearchParams(window.location.search).get("tab");
+    return t && ["summary", "questions", "assessment", "recording", "decision"].includes(t) ? t : "summary";
+  });
+
+  useEffect(() => {
+    if (!canReview || !id) return;
+    let active = true;
+    apiRequest<{
+      recordings: {
+        status: string;
+        durationMs: number | null;
+        sizeBytes?: number | null;
+        mediaAvailable?: boolean;
+        cameraStatus?: string | null;
+        cameraPermission?: string | null;
+        lastUploadAt?: string | null;
+      }[];
+      events?: { type: string }[];
+    }>("/recordings", { query: { sessionId: id }, admin: true })
+      .then((res) => {
+        if (!active) return;
+        const recs = res.data.recordings ?? [];
+        const playable = recs.filter((r) => ["UPLOADED", "INTERRUPTED_RECOVERED"].includes(r.status));
+        const totalDurationSec = Math.round(playable.reduce((s, r) => s + (r.durationMs ?? 0), 0) / 1000);
+        const totalSizeBytes = playable.reduce((s, r) => s + (r.sizeBytes ?? 0), 0);
+        const latestRec = recs[recs.length - 1];
+        const evs = res.data.events ?? [];
+        setRecSummary({
+          count: playable.length,
+          totalSegments: recs.length,
+          mediaAvailableCount: playable.filter((r) => r.mediaAvailable !== false).length,
+          partial: playable.some((r) => r.status === "INTERRUPTED_RECOVERED"),
+          totalDurationSec,
+          totalSizeBytes,
+          cameraStatus: latestRec?.cameraStatus ?? null,
+          cameraPermission: latestRec?.cameraPermission ?? null,
+          lastUploadAt: latestRec?.lastUploadAt ?? null,
+          interruptionCount: evs.filter((e) => ["CAMERA_INTERRUPTED", "CAMERA_PERMISSION_REVOKED", "SCREEN_SHARE_STOPPED", "MICROPHONE_INTERRUPTED"].includes(e.type)).length,
+          connectionFailureCount: evs.filter((e) => ["UPLOAD_FAILED", "CONNECTION_OFFLINE"].includes(e.type)).length,
+          latestUploadStatus: latestRec?.status ?? null,
+        });
+      })
+      .catch(() => {
+        if (active) setRecSummary(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [canReview, id]);
   const [q, setQ] = useState("");
   const [qFilter, setQFilter] = useState("all");
   const [statusOpen, setStatusOpen] = useState(false);
@@ -74,7 +139,67 @@ export function ApiInterviewReview() {
         <TabsList aria-label="Interview review sections">
           <TabsTrigger value="summary">Interview Summary</TabsTrigger><TabsTrigger value="questions">Questions & Answers</TabsTrigger><TabsTrigger value="assessment">AI Assessment</TabsTrigger><TabsTrigger value="recording">Recording</TabsTrigger><TabsTrigger value="decision">HR Decision</TabsTrigger>
         </TabsList>
-        <TabsContent value="summary" className="mt-5"><GlassCard className="p-5 sm:p-6"><h2 className="text-lg font-semibold">Interview Summary</h2><dl className="mt-5 grid gap-5 sm:grid-cols-2 lg:grid-cols-3"><Field label="Candidate" value={d.candidate.fullName} /><Field label="Applied role" value={d.jobRole.title} /><Field label="Answers confirmed" value={answered.length + " of " + d.totalQuestions} /><Field label="Submitted" value={formatDateTime(d.submittedAt ?? undefined)} /><Field label="Interview status" value={<ApiInterviewBadge status={d.status} />} /><Field label="HR review" value={d.review ? <ApiReviewBadge status={d.review.status} /> : "Not yet submitted"} /></dl><details className="mt-6 border-t border-subtle pt-4"><summary className="cursor-pointer text-sm font-medium">Interview history and reference</summary><dl className="mt-4 grid gap-4 sm:grid-cols-2"><Field label="Reference" value={d.reference} /><Field label="Question version" value={d.questionSetVersion} /><Field label="Invited" value={formatDateTime(d.invitedAt)} /><Field label="Started" value={formatDateTime(d.startedAt ?? undefined)} /></dl></details><Button className="mt-5" onClick={()=>setTab("questions")}>Review answers</Button></GlassCard></TabsContent>
+        <TabsContent value="summary" className="mt-5 space-y-4">
+          <GlassCard className="p-5 sm:p-6">
+            <h2 className="text-lg font-semibold">Interview Summary</h2>
+            <dl className="mt-5 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              <Field label="Candidate" value={d.candidate.fullName} />
+              <Field label="Applied role" value={d.jobRole.title} />
+              <Field label="Answers confirmed" value={answered.length + " of " + d.totalQuestions} />
+              <Field label="Started" value={formatDateTime(d.startedAt ?? undefined)} />
+              <Field label="Completed / Submitted" value={formatDateTime(d.submittedAt ?? d.completedAt ?? undefined)} />
+              <Field label="Interview status" value={<ApiInterviewBadge status={d.status} />} />
+              <Field label="HR review" value={d.review ? <ApiReviewBadge status={d.review.status} /> : "Not yet submitted"} />
+              <Field
+                label="Video recording"
+                value={
+                  recSummary === null
+                    ? "Checking…"
+                    : recSummary.count === 0
+                      ? recSummary.totalSegments > 0
+                        ? `${recSummary.totalSegments} incomplete segment${recSummary.totalSegments === 1 ? "" : "s"}`
+                        : "None"
+                      : `${recSummary.mediaAvailableCount}/${recSummary.count} playable segment${recSummary.count === 1 ? "" : "s"}${recSummary.partial ? " (partial recovery)" : ""}${recSummary.totalDurationSec ? ` · ${recSummary.totalDurationSec}s` : ""}`
+                }
+              />
+              <Field label="Upload status" value={recSummary?.latestUploadStatus ? recSummary.latestUploadStatus.replaceAll("_", " ") : "No uploads"} />
+            </dl>
+
+            {recSummary && (recSummary.totalSegments > 0 || recSummary.cameraStatus) && (
+              <div className="mt-6 rounded-xl border border-subtle bg-overlay/[0.02] p-4">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-fg-muted">Technical Camera &amp; Capture Health (Non-Biometric)</h3>
+                <dl className="mt-3 grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                  <Field label="Camera connection" value={recSummary.cameraStatus ? recSummary.cameraStatus.replaceAll("_", " ") : "Not reported"} />
+                  <Field label="Camera permission" value={recSummary.cameraPermission ? recSummary.cameraPermission.replaceAll("_", " ") : "Not reported"} />
+                  <Field label="Last successful upload" value={recSummary.lastUploadAt ? formatDateTime(recSummary.lastUploadAt) : "—"} />
+                  <Field
+                    label="Interruptions / network drops"
+                    value={`${recSummary.interruptionCount} device · ${recSummary.connectionFailureCount} upload/network`}
+                  />
+                </dl>
+              </div>
+            )}
+
+            <details className="mt-6 border-t border-subtle pt-4">
+              <summary className="cursor-pointer text-sm font-medium">Interview history and reference</summary>
+              <dl className="mt-4 grid gap-4 sm:grid-cols-2">
+                <Field label="Reference" value={d.reference} />
+                <Field label="Question version" value={d.questionSetVersion} />
+                <Field label="Invited" value={formatDateTime(d.invitedAt)} />
+                <Field label="Started" value={formatDateTime(d.startedAt ?? undefined)} />
+              </dl>
+            </details>
+            <div className="mt-5 flex flex-wrap gap-2">
+              <Button onClick={() => setTab("questions")}>Review answers</Button>
+              {recSummary && recSummary.totalSegments > 0 && (
+                <Button variant="secondary" onClick={() => setTab("recording")}>
+                  <Film className="size-4" />
+                  {recSummary.count > 0 ? "Watch Recording" : "Inspect Capture Health"}
+                </Button>
+              )}
+            </div>
+          </GlassCard>
+        </TabsContent>
         <TabsContent value="questions" className="mt-5">          <GlassCard className="p-5 sm:p-6">
             <CardHeader title="Question-by-Question Responses" description={`${d.totalQuestions} questions exactly as asked (version ${d.questionSetVersion})`} />
             <div className="mt-4 flex flex-col gap-2 sm:flex-row"><SearchInput className="flex-1" placeholder="Search questions and answers…" value={q} onChange={e => setQ(e.target.value)} aria-label="Search questions and answers" /><Select label="Filter by question" className="sm:w-48" value={qFilter} onValueChange={setQFilter} options={[{value:"all",label:"All questions"},...d.questions.map(x=>({value:String(x.position),label:`Question ${x.position}`}))]} /></div>{!visible.length && <p role="status" className="mt-4 text-sm text-fg-muted">No questions or answers match your search.</p>}<ol className="mt-5 space-y-3">

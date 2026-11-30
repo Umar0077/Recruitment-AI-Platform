@@ -6,8 +6,8 @@ import {
   HelpCircle,
   KanbanSquare,
   LayoutDashboard,
-  ScanFace,
   Settings,
+  Sliders,
   UserCog,
   Users,
   Video,
@@ -33,10 +33,10 @@ export const NAV_GROUPS: { label: string; items: NavItem[] }[] = [
  { label: "Management", items: [
   {label:"Analytics & Reports",href:"/admin/analytics",icon:BarChart3,permission:"analytics:read"},
   {label:"Interview Setup",href:"/admin/interview-setup",icon:Briefcase,permission:"question_sets:read"},
+  {label:"Voice & Speech Settings",href:"/admin/interview-setup/voice-settings",icon:Sliders,permission:"users:manage",role:"SUPER_ADMIN"},
   {label:"Settings",href:"/admin/settings",icon:Settings}] },
  { label: "Administration", items: [
   {label:"API Usage",href:"/admin/api-usage",icon:Activity,permission:"users:manage"},
-  {label:"Model Lab",href:"/admin/model-lab",icon:ScanFace,permission:"users:manage",role:"SUPER_ADMIN"},
   {label:"Rubric Configuration",href:"/admin/assessments/rubrics",icon:ClipboardCheck,permission:"question_sets:manage"},
   {label:"HR Accounts",href:"/admin/settings/accounts",icon:UserCog,permission:"users:manage"},
   {label:"HR Team",href:"/admin/team",icon:Users,permission:"users:manage"},

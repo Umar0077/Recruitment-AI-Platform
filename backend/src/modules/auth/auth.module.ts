@@ -5,6 +5,7 @@ import { Ctx, type RequestContext } from "../../common/http";
 import { isStaff } from "../../common/auth-user";
 import type { EnvironmentVariables } from "../../config/env.validation";
 import { FirebaseTokenVerifier, TestTokenVerifier, TokenVerifier } from "../../integrations/firebase/token-verifier";
+import { FirebaseAdminService } from "../../integrations/firebase/firebase-admin.service";
 import { AdminAuthService } from "./admin-auth.service";
 import { AdminAuthController } from "./admin-auth.controller";
 import { AuthGuard } from "./auth.guard";
@@ -36,6 +37,7 @@ class AuthController {
   providers: [
     AuthService,
     AdminAuthService,
+    FirebaseAdminService,
     {
       provide: TokenVerifier,
       inject: [ConfigService],
@@ -44,6 +46,6 @@ class AuthController {
     },
     AuthGuard,
   ],
-  exports: [AuthService, TokenVerifier, AuthGuard],
+  exports: [AuthService, AdminAuthService, FirebaseAdminService, TokenVerifier, AuthGuard],
 })
 export class AuthModule {}

@@ -23,6 +23,6 @@ describe("weekly analytics sample configuration (no database)", () => {
     const controller = new AnalyticsController({ $queryRaw: query } as never, { get: () => environment } as never);
     const result = await controller.activity({ weeks: 1, includeSample: override as boolean | undefined });
     expect(result).toEqual({ includeSample: expected, weeks: [] });
-    expect(query.mock.calls[0]!.slice(1)).toEqual([0, expected, expected, expected]);
+    expect(query.mock.calls[0]!.slice(1)).toEqual([0, expected, null, null, expected, null, null, expected, null, null]);
   });
 });

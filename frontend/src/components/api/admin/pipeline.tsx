@@ -1,22 +1,24 @@
 "use client";
 /**
- * API mode Kanban. Column counts come from GET /recruitment/pipeline (exact totals); cards are the 100 most
- * recently updated matching applications. Every move is validated by the backend before the card moves.
+ * API mode Kanban. Column counts come from GET /recruitment/pipeline with the exact active filters; cards are the
+ * 100 most recently updated matching applications. Moves check backend rules and handle grouped columns smoothly.
  */
 import { useState } from "react";
+import Link from "@/components/navigation/link";
 import { useRouter } from "@/components/navigation/provider";
-import { ArrowRightLeft, Clock, GripVertical, Inbox, MoreHorizontal, RefreshCw, UserRound } from "lucide-react";
+import { ArrowRightLeft, Clock, Film, GripVertical, Inbox, MoreHorizontal, RefreshCw, UserPlus, UserRound, Video } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { CandidateAvatar, Pill, SearchInput } from "@/components/ui/primitives";
+import { Badge, CandidateAvatar, Pill, SearchInput } from "@/components/ui/primitives";
 import { ConfirmationDialog, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Select, Tabs, TabsList, TabsTrigger } from "@/components/ui/overlays";
 import { PageHeader } from "@/components/ui/states";
 import { ApiErrorPanel, errorText } from "@/components/api/query-state";
-import { ApiRecruitmentBadge, ApiStatusDialog, recruitmentLabel, useDebounced } from "./common";
-import { useApplication, useApplications, useJobRoles, useMoveApplication, usePipelineCounts } from "@/lib/data/queries";
+import { ApiInterviewBadge, ApiRecruitmentBadge, ApiStatusDialog, recruitmentLabel, useDebounced } from "./common";
+import { useApplication, useApplications, useJobRoles, useMoveApplication, usePipelineCounts, useStaffAssignees } from "@/lib/data/queries";
+import { useAuth } from "@/lib/auth/auth-provider";
 import { CLOSED_COLUMNS, PIPELINE_COLUMNS, PRE_COLUMN, type PipelineColumn } from "@/lib/demo/statuses";
-import { fromUiStatus, toUiStatus } from "@/lib/api/labels";
-import type { ApplicationSummary, RecruitmentStatus } from "@/lib/api/types";
+import { INTERVIEW_STATUS, fromUiStatus, toUiStatus } from "@/lib/api/labels";
+import type { ApplicationSummary, InterviewStatus, RecruitmentStatus } from "@/lib/api/types";
 import { cn, daysBetween, timeAgo } from "@/lib/utils";
 
 const VIEWS = { active: PIPELINE_COLUMNS, pre: [PRE_COLUMN], closed: CLOSED_COLUMNS } as const;
@@ -25,6 +27,9 @@ const consequential = (to: RecruitmentStatus) => ["NOT_SELECTED", "CANDIDATE_WIT
 
 function Card({ a, dragging, onDragStart, onMove }: { a: ApplicationSummary; dragging: boolean; onDragStart: (id: string) => void; onMove: (a: ApplicationSummary) => void }) {
   const router = useRouter();
+  const latestIv = a.interviews[0];
+  const recCount = latestIv?.recordings?.filter((r) => ["UPLOADED", "INTERRUPTED_RECOVERED"].includes(r.status)).length ?? 0;
+
   return (
     <article
       draggable
@@ -48,14 +53,24 @@ function Card({ a, dragging, onDragStart, onMove }: { a: ApplicationSummary; dra
             <DropdownMenuContent>
               <DropdownMenuLabel>{a.candidate.fullName}</DropdownMenuLabel>
               <DropdownMenuItem onSelect={() => router.push(`/admin/candidates/${a.id}`)}><UserRound />View profile</DropdownMenuItem>
+              {latestIv && (
+                <DropdownMenuItem onSelect={() => router.push(`/admin/interviews/${latestIv.id}`)}><Video />View interview</DropdownMenuItem>
+              )}
               <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={() => onMove(a)}><RefreshCw />Move to stage…</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       </div>
-      <div className="mt-3 flex flex-wrap items-center gap-1.5"><Pill className="h-5 max-w-full truncate text-[11px]">{a.jobRole.title}</Pill></div>
-      <p className="mt-2.5 truncate text-[11px] text-fg-secondary">{a.statusLabel}</p>
+      <div className="mt-3 flex flex-wrap items-center gap-1.5">
+        <Pill className="h-5 max-w-full truncate text-[11px]">{a.jobRole.title}</Pill>
+        {latestIv && <ApiInterviewBadge status={latestIv.status} />}
+        {recCount > 0 && <Badge tone="cyan" dot={false}><Film className="mr-1 inline size-2.5" />{recCount}</Badge>}
+      </div>
+      <p className="mt-2 truncate text-[11px] text-fg-secondary">{a.statusLabel}</p>
+      <p className="mt-0.5 truncate text-[11px] text-fg-muted">
+        Recruiter: {a.assignedRecruiter?.displayName ?? a.assignedRecruiter?.email ?? "Unassigned"}
+      </p>
       <div className="mt-2 flex items-center justify-between text-[11px] text-fg-muted">
         <span className="flex items-center gap-1"><Clock className="size-3" aria-hidden />{daysBetween(a.statusChangedAt)}d in stage</span>
         <span>{timeAgo(a.statusChangedAt)}</span>
@@ -65,24 +80,41 @@ function Card({ a, dragging, onDragStart, onMove }: { a: ApplicationSummary; dra
 }
 
 /** Loads the application to know which transitions the backend allows, then shows the status dialog. */
-function MoveDialog({ a, onClose }: { a: ApplicationSummary; onClose: () => void }) {
+function MoveDialog({ a, targetStatuses, onClose }: { a: ApplicationSummary; targetStatuses?: RecruitmentStatus[]; onClose: () => void }) {
   const detail = useApplication(a.id);
   if (!detail.data) return null;
-  return <ApiStatusDialog applicationId={a.id} name={a.candidate.fullName} current={detail.data.status} allowed={detail.data.allowedTransitions} open onOpenChange={(o) => !o && onClose()} />;
+  const preset = targetStatuses?.find((s) => detail.data.allowedTransitions.includes(s));
+  return <ApiStatusDialog applicationId={a.id} name={a.candidate.fullName} current={detail.data.status} allowed={detail.data.allowedTransitions} preset={preset} open onOpenChange={(o) => !o && onClose()} />;
 }
 
 export function ApiPipeline() {
+  const { profile } = useAuth();
+  const isManager = !!profile?.roles.some((r) => r === "SUPER_ADMIN" || r === "HR_MANAGER");
+  const canAddCandidate = !!profile?.permissions.includes("candidates:write");
+
   const [view, setView] = useState<keyof typeof VIEWS>("active");
   const [role, setRole] = useState("all");
+  const [recruiter, setRecruiter] = useState("all");
+  const [ivStatus, setIvStatus] = useState("all");
   const [search, setSearch] = useState("");
   const term = useDebounced(search.trim());
   const [dragId, setDragId] = useState<string | null>(null);
   const [overCol, setOverCol] = useState<string | null>(null);
   const [pending, setPending] = useState<{ a: ApplicationSummary; to: RecruitmentStatus } | null>(null);
-  const [moveFor, setMoveFor] = useState<ApplicationSummary | null>(null);
+  const [moveFor, setMoveFor] = useState<{ a: ApplicationSummary; targets?: RecruitmentStatus[] } | null>(null);
+
   const roles = useJobRoles();
-  const counts = usePipelineCounts();
-  const list = useApplications({ limit: CARD_LIMIT, sortBy: "statusChangedAt", sortDir: "desc", search: term || undefined, jobRoleId: role === "all" ? undefined : role });
+  const assignees = useStaffAssignees(!!profile?.isStaff && isManager);
+
+  const filterQuery = {
+    search: term || undefined,
+    jobRoleId: role === "all" ? undefined : role,
+    assignedRecruiterId: isManager && recruiter !== "all" ? recruiter : undefined,
+    interviewStatus: ivStatus === "all" ? undefined : (ivStatus as InterviewStatus),
+  };
+
+  const counts = usePipelineCounts(filterQuery);
+  const list = useApplications({ limit: CARD_LIMIT, sortBy: "statusChangedAt", sortDir: "desc", ...filterQuery });
   const move = useMoveApplication();
   const apps = list.data?.items ?? [];
   const columns = VIEWS[view] as readonly PipelineColumn[];
@@ -94,11 +126,19 @@ export function ApiPipeline() {
       { applicationId: a.id, status: to },
       {
         onSuccess: (r) => toast.success(`${a.candidate.fullName} moved to ${recruitmentLabel(r.status)}.`),
-        onError: (e) => toast.error("Move not allowed.", { description: errorText(e) }),
+        onError: (e) => {
+          toast.error("Move requires choosing an allowed stage.", { description: errorText(e) });
+          setMoveFor({ a, targets: [to] });
+        },
       },
     );
+
   const attemptMove = (a: ApplicationSummary, col: PipelineColumn) => {
     if (col.statuses.includes(toUiStatus(a.status))) return;
+    if (col.statuses.length > 1) {
+      setMoveFor({ a, targets: col.statuses.map((s) => fromUiStatus(s)) });
+      return;
+    }
     const to = fromUiStatus(col.statuses[0]!);
     if (consequential(to)) setPending({ a, to });
     else doMove(a, to);
@@ -106,7 +146,23 @@ export function ApiPipeline() {
 
   return (
     <div>
-      <PageHeader title="Recruitment Pipeline" description="Track every candidate from interview completion through final hiring." />
+      <PageHeader
+        title="Recruitment Pipeline"
+        description="Track every candidate from interview completion through final hiring."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" onClick={() => { void list.refetch(); void counts.refetch(); }} loading={list.isFetching || counts.isFetching}>
+              <RefreshCw className="size-4" />
+              Refresh
+            </Button>
+            {canAddCandidate && (
+              <Button variant="secondary" asChild>
+                <Link href="/admin/candidates"><UserPlus className="size-4" />Manage / Add Candidates</Link>
+              </Button>
+            )}
+          </div>
+        }
+      />
       <div className="mb-4 flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between [&>*]:min-w-0">
         <Tabs value={view} onValueChange={(v) => setView(v as keyof typeof VIEWS)}>
           <TabsList className="border-b-0">
@@ -115,13 +171,23 @@ export function ApiPipeline() {
             <TabsTrigger value="closed">Not selected / Withdrawn<span className="rounded-full bg-overlay/[0.08] px-1.5 text-[11px]">{viewCount("closed")}</span></TabsTrigger>
           </TabsList>
         </Tabs>
-        <div className="flex flex-col gap-2 sm:flex-row">
-          <SearchInput className="sm:w-60" placeholder="Search pipeline…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search pipeline" />
-          <Select label="Role" className="sm:w-48" value={role} onValueChange={setRole} options={[{ value: "all", label: "All roles" }, ...(roles.data ?? []).map((r) => ({ value: r.id, label: r.title }))]} />
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+          <SearchInput className="sm:w-52" placeholder="Search pipeline…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search pipeline" />
+          <Select label="Role" className="sm:w-44" value={role} onValueChange={setRole} options={[{ value: "all", label: "All roles" }, ...(roles.data ?? []).map((r) => ({ value: r.id, label: r.title }))]} />
+          <Select label="Interview" className="sm:w-44" value={ivStatus} onValueChange={setIvStatus} options={[{ value: "all", label: "All interviews" }, ...Object.entries(INTERVIEW_STATUS).map(([k, v]) => ({ value: k, label: v.label }))]} />
+          {isManager && (
+            <Select
+              label="Recruiter"
+              className="sm:w-44"
+              value={recruiter}
+              onValueChange={setRecruiter}
+              options={[{ value: "all", label: "All recruiters" }, ...(assignees.data ?? []).map((u) => ({ value: u.id, label: u.displayName ?? u.email ?? u.id }))]}
+            />
+          )}
         </div>
       </div>
       <p className="mb-3 flex items-center gap-2 text-xs text-fg-muted">
-        <ArrowRightLeft className="size-3.5" aria-hidden />Drag cards between stages, or use the card menu. Moves are checked against the recruitment rules before they apply.
+        <ArrowRightLeft className="size-3.5" aria-hidden />Drag cards between stages, or use the card menu. Column totals reflect the exact active filters.
         {(list.data?.meta.total ?? 0) > CARD_LIMIT && <span> Showing the {CARD_LIMIT} most recently updated candidates; column totals include everyone.</span>}
       </p>
       {list.isError || counts.isError ? (
@@ -161,7 +227,7 @@ export function ApiPipeline() {
                         <span className="flex flex-col items-center gap-2"><Inbox className="size-4" aria-hidden />No candidates</span>
                       </div>
                     ) : (
-                      items.map((a) => <Card key={a.id} a={a} dragging={dragId === a.id} onDragStart={setDragId} onMove={setMoveFor} />)
+                      items.map((a) => <Card key={a.id} a={a} dragging={dragId === a.id} onDragStart={setDragId} onMove={(x) => setMoveFor({ a: x })} />)
                     )}
                   </div>
                 </section>
@@ -181,7 +247,7 @@ export function ApiPipeline() {
       >
         {pending && <div className="flex items-center gap-2 text-sm"><ApiRecruitmentBadge status={pending.a.status} /><span className="text-fg-muted">→</span><ApiRecruitmentBadge status={pending.to} /></div>}
       </ConfirmationDialog>
-      {moveFor && <MoveDialog a={moveFor} onClose={() => setMoveFor(null)} />}
+      {moveFor && <MoveDialog a={moveFor.a} targetStatuses={moveFor.targets} onClose={() => setMoveFor(null)} />}
     </div>
   );
 }

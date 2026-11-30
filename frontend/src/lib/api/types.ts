@@ -61,6 +61,21 @@ export interface SessionQuestion {
   responseSeconds: number;
 }
 
+export interface InterviewConsentRecord {
+  id: string;
+  consentVersion: string;
+  policyReference: string;
+  cameraGranted: boolean;
+  microphoneGranted: boolean;
+  screenGranted: boolean;
+  monitoringGranted: boolean;
+  systemAudioGranted: boolean;
+  consentedAt: string;
+  withdrawnAt: string | null;
+  alternativeRequestedAt: string | null;
+  alternativeReason: string | null;
+}
+
 export interface InterviewProgress {
   interviewId: string;
   status: InterviewStatus;
@@ -75,6 +90,7 @@ export interface InterviewProgress {
   expiresAt: string;
   remainingSeconds: number;
   lastActivityAt: string | null;
+  latestConsent?: InterviewConsentRecord | null;
   confirmedAnswers: { questionCode: string; position: number; source: AnswerSource; confirmedAt: string }[];
 }
 
@@ -110,10 +126,25 @@ export interface ApplicationSummary {
   statusLabel: string;
   submittedAt: string;
   statusChangedAt: string;
-  candidate: { id: string; fullName: string; email: string | null; category: CandidateTrack; location: string | null; isSample: boolean };
+  candidate: {
+    id: string;
+    userId?: string | null;
+    fullName: string;
+    email: string | null;
+    category: CandidateTrack;
+    location: string | null;
+    isSample: boolean;
+    deletedAt?: string | null;
+    user?: { id: string; status: "ACTIVE" | "INVITED" | "DISABLED"; deletedAt: string | null } | null;
+  };
   jobRole: { id: string; title: string; track: CandidateTrack };
-  assignedRecruiter: { id: string; displayName: string | null } | null;
-  interviews: { id: string; status: InterviewStatus; submittedAt: string | null }[];
+  assignedRecruiter: { id: string; displayName: string | null; email?: string | null } | null;
+  interviews: {
+    id: string;
+    status: InterviewStatus;
+    submittedAt: string | null;
+    recordings?: { id: string; status: string }[];
+  }[];
 }
 
 export interface PipelineStage {
@@ -181,13 +212,14 @@ export interface InterviewListRow {
   submittedAt: string | null;
   expiresAt: string;
   isSample: boolean;
-  candidate: { id: string; fullName: string; email: string | null; isSample: boolean };
-  application: { id: string; status: RecruitmentStatus };
+  candidate: { id: string; fullName: string; email: string | null; category?: CandidateTrack; isSample: boolean };
+  application: { id: string; status: RecruitmentStatus; assignedRecruiterId?: string | null };
   jobRole: { id: string; title: string; track: CandidateTrack };
   questionSetVersion: { versionCode: string };
   review: { id: string; status: HrReviewStatus; reviewedAt: string | null } | null;
   assessments: { id: string; status: AssessmentStatus }[];
-  _count: { answers: number; questions: number };
+  recordings?: { id: string; status: string; segmentIndex?: number; durationMs?: number | null; sizeBytes?: number | null }[];
+  _count: { answers: number; questions: number; recordings?: number };
 }
 
 export interface HrReview {
@@ -206,6 +238,8 @@ export interface InterviewDetailFull extends InterviewDetail {
   reference: string;
   applicationId: string;
   review?: HrReview | null;
+  recordingCount?: number;
+  playableRecordingCount?: number;
 }
 
 export interface ApplicationDetail {
@@ -218,10 +252,32 @@ export interface ApplicationDetail {
   details: Record<string, unknown>;
   availability: Record<string, unknown>;
   allowedTransitions: RecruitmentStatus[];
-  candidate: { id: string; fullName: string; email: string | null; phone: string | null; category: CandidateTrack; location: string | null; isSample: boolean; createdAt: string };
+  candidate: {
+    id: string;
+    userId?: string | null;
+    fullName: string;
+    email: string | null;
+    phone: string | null;
+    category: CandidateTrack;
+    location: string | null;
+    isSample: boolean;
+    deletedAt?: string | null;
+    createdAt: string;
+    user?: { id: string; status: "ACTIVE" | "INVITED" | "DISABLED"; emailVerified: boolean; lastLoginAt: string | null; deletedAt: string | null } | null;
+  };
   jobRole: { id: string; code: string; title: string; track: CandidateTrack; description: string | null };
   assignedRecruiter: { id: string; displayName: string | null; email: string | null } | null;
-  interviews: { id: string; status: InterviewStatus; invitedAt: string; startedAt: string | null; submittedAt: string | null; expiresAt: string }[];
+  interviews: {
+    id: string;
+    status: InterviewStatus;
+    invitedAt: string;
+    startedAt: string | null;
+    completedAt?: string | null;
+    submittedAt: string | null;
+    expiresAt: string;
+    _count?: { answers: number; questions: number };
+    recordings?: { id: string; status: string; segmentIndex?: number; durationMs?: number | null; sizeBytes?: number | null }[];
+  }[];
   reviews: { id: string; status: HrReviewStatus; reviewedAt: string | null; interviewSessionId: string | null }[];
 }
 
@@ -254,13 +310,44 @@ export interface AssessmentSummary {
   generatedAt: string | null;
   createdAt: string;
 }
+export interface QuestionFindingDetail {
+  questionId: string;
+  relevance: string;
+  relevanceScore?: number;
+  objectivelyAssessable?: boolean;
+  accuracyStatus?: "verified_accurate" | "partially_accurate" | "inaccurate" | "not_objectively_verifiable";
+  accuracyScore?: number | null;
+  completenessStatus?: "complete" | "partial" | "incomplete" | "insufficient_information";
+  observedConcepts: string[];
+  missingKeyPoints?: string[];
+  strengths: { observation: string; evidence: string | null }[];
+  reviewPoints: { observation: string; evidence: string | null }[];
+  suggestedFollowUps?: string[];
+  limitations: string[];
+}
+export interface OverallAnalysisSummary {
+  overallRelevancePercentage: number | null;
+  overallRelevanceLabel: string;
+  overallAccuracyPercentage: number | null;
+  overallAccuracyLabel: string;
+  overallCompletenessPercentage: number | null;
+  questionsEvaluated: number;
+  totalQuestions: number;
+  objectivelyAssessableCount: number;
+  questionsRequiringHumanReview: number;
+  rubricVersion: string | null;
+  assessmentStatus: string;
+  lastGeneratedAt: string | null;
+  limitations: string[];
+}
 export interface AssessmentDetail extends AssessmentSummary {
   phase?: string;
   model?: string | null;
   failureReason?: string | null;
   nlp?: { questionId: string; lexicalSimilarity: number; semanticSimilarity: number | null; wordCount: number; completeness: string; conceptCoverage: { concept: string; status: string; evidence: string | null }[]; limitations: string[] }[] | null;
   rubricSnapshot?: { questionId: string; version: number; content: { expectedConcepts: { name: string }[] } }[] | null;
-  findings?: { questions: { questionId: string; relevance: string; observedConcepts: string[]; strengths: { observation: string; evidence: string | null }[]; reviewPoints: { observation: string; evidence: string | null }[]; limitations: string[] }[]; summary: { observedStrengths: string[]; areasForHRReview: string[]; limitations: string[]; requiresHumanReview: boolean } } | null;
+  findings?: { questions: QuestionFindingDetail[]; summary: { observedStrengths: string[]; areasForHRReview: string[]; limitations: string[]; requiresHumanReview: boolean }; overallAnalysis?: OverallAnalysisSummary } | null;
+  overallAnalysis?: OverallAnalysisSummary | null;
   corrections?: { id: string; questionCode: string | null; relevance: string | null; note: string; reviewed: boolean; createdAt: string }[];
   summary: string | null;
   notice: string | null;
@@ -288,10 +375,62 @@ export interface StaffUser {
   displayName: string | null;
   status: "ACTIVE" | "INVITED" | "DISABLED";
   lastLoginAt: string | null;
+  deletedAt?: string | null;
   createdAt: string;
   roles: RoleCode[];
   identities: string[];
+  isFirebaseBacked?: boolean;
+  isAdminCredential?: boolean;
+  mustChangePassword?: boolean;
+  candidate: {
+    id: string;
+    fullName: string;
+    phone?: string | null;
+    location?: string | null;
+    category?: CandidateTrack;
+    applications?: {
+      id: string;
+      status: RecruitmentStatus;
+      assignedRecruiterId?: string | null;
+      jobRole: { title: string };
+      interviews?: { id: string; status: InterviewStatus; _count?: { answers: number; recordings: number } }[];
+    }[];
+  } | null;
+}
+
+export interface AssignableStaff {
+  id: string;
+  displayName: string | null;
+  email: string | null;
+  roles: RoleCode[];
+}
+
+export interface UserDeletionPreview {
+  alreadyDeleted: boolean;
+  user: {
+    id: string;
+    displayName: string | null;
+    email: string | null;
+    status: "ACTIVE" | "INVITED" | "DISABLED";
+    roles: RoleCode[];
+    isFirebaseBacked: boolean;
+    isAdminCredential: boolean;
+    deletedAt: string | null;
+  };
   candidate: { id: string; fullName: string } | null;
+  counts: {
+    applications: number;
+    interviews: number;
+    completedInterviews: number;
+    answers: number;
+    recordings: number;
+    hrReviews: number;
+    assessments: number;
+  };
+  strategy: "hard_delete_disposable" | "anonymize_retain_history";
+  canDirectDelete: boolean;
+  canRequestDeletion: boolean;
+  blockers: string[];
 }
 
 export interface QuestionSetVersionSummary {

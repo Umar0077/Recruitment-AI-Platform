@@ -229,7 +229,7 @@ function ApiSession({ detail }: { detail: Detail }) {
       transcript: text,
       source: mode === "voice" ? ("SPEECH_TO_TEXT" as const) : ("TYPED_FALLBACK" as const),
       responseDurationSec: Math.min(3600, Math.max(0, Math.round(durationSec))),
-      engine: mode === "voice" ? "browser-web-speech" : undefined,
+      engine: mode === "voice" ? (metadata?.engine ?? "deepgram-nova-3") : undefined,
       ...metadata,
     };
     try {
@@ -252,9 +252,13 @@ function ApiSession({ detail }: { detail: Detail }) {
   };
 
   return (
-    <RecordingSession sessionId={interviewId}>{({ stream, finish }) => <>
+    <RecordingSession sessionId={interviewId} latestConsent={detail.latestConsent}>{({ stream, snapshot, focus, reviewStatus, finish }) => <>
       <VoiceInterview
+        sessionId={interviewId}
         recordingStream={stream}
+        recordingSnapshot={snapshot}
+        fullscreen={focus}
+        onReviewRecording={reviewStatus}
         variant="session"
         questions={questions}
         startIndex={startIndex}

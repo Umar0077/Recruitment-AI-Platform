@@ -81,3 +81,20 @@ it("does not claim saved before backend completion verification, and can retry v
 });
 it("provides an unsupported format fallback before asking permissions", async () => { vi.spyOn(Recorder, "isTypeSupported").mockReturnValue(false); await controller.prepare(canvas, false); await controller.enableDevices(canvas); expect(controller.snapshot.state).toBe("FAILED"); expect(media.getDisplayMedia).not.toHaveBeenCalled(); });
 it("contains camera and screen frames without stretching", () => { expect(contain(1920, 1080, 0, 0, 1280, 720)).toEqual([0, 0, 1280, 720]); expect(contain(640, 480, 0, 0, 256, 144)).toEqual([32, 0, 192, 144]); });
+it("tracks camera connected/permission state, lastUploadedAt, and detects camera permission revocation", async () => {
+  const perm = Object.assign(new EventTarget(), { state: "granted" });
+  vi.stubGlobal("navigator", { mediaDevices: media, permissions: { query: vi.fn().mockResolvedValue(perm) }, onLine: true });
+  controller = new RecordingController("fictional-session", policy, (s) => changes.push(s), vi.fn());
+  await controller.prepare(canvas, false);
+  await controller.enableDevices(canvas);
+  expect(controller.snapshot.cameraConnected).toBe(true);
+  expect(controller.snapshot.cameraPermission).toBe("granted");
+  expect(controller.snapshot.previewAvailable).toBe(true);
+  await controller.start(true);
+  perm.state = "denied";
+  perm.dispatchEvent(new Event("change"));
+  expect(changes.some((s) => s.cameraPermission === "revoked" && s.interrupted === true)).toBe(true);
+  await vi.waitFor(() => {
+    expect(apiRequest.mock.calls.some(([p, o]) => p.endsWith("/events") && o.body.type === "CAMERA_PERMISSION_REVOKED")).toBe(true);
+  });
+});

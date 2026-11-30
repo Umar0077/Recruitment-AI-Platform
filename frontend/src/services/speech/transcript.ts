@@ -13,4 +13,5 @@ export interface AnswerTranscriptMetadata {
   hasUnfinalized: boolean;
   language: string;
   cleanupVersion?: string;
+  engine?: string;
 }

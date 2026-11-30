@@ -36,8 +36,9 @@ export async function assignInitial(prisma: PrismaService, config: ConfigService
     if (apps.length > 1 && !app) return { state: "select_application", applications: apps.map(a => ({ id: a.id, title: a.jobRole.title, status: a.status })) };
     if (app && !["APPLICATION_RECEIVED", "AI_INTERVIEW_PENDING"].includes(app.status)) throw conflict("APPLICATION_NOT_ELIGIBLE", "Your application is already being processed. Please contact recruitment.");
     const roleCode = app?.jobRole.code ?? input.roleCode;
-    if (!roleCode) return { state: "select_role", roles: await tx.jobRole.findMany({ where: { isActive: true, code: { in: ["FE-CLOSER", "CSR-FRESHER"] } }, select: { code: true, title: true, description: true, track: true } }) };
+    if (!roleCode) return { state: "select_role", roles: await tx.jobRole.findMany({ where: { isActive: true, code: "FE-CLOSER" }, select: { code: true, title: true, description: true, track: true } }) };
     if (!["FE-CLOSER", "CSR-FRESHER"].includes(roleCode)) throw unprocessable("INVALID_ROLE", "Select one of the supported interview roles.");
+    if (!app && roleCode !== "FE-CLOSER") throw unprocessable("APPLICATION_NOT_ELIGIBLE", "New candidate onboarding is currently restricted to Experienced FE Closer.");
     const role = await tx.jobRole.findUnique({ where: { code: roleCode }, include: { defaultQuestionSet: { include: { activeVersion: { include: { questions: { where: { isActive: true }, orderBy: { position: "asc" } } } } } } } });
     const version = role?.defaultQuestionSet?.activeVersion;
     const prefix = roleCode === "FE-CLOSER" ? "FE" : "CSR";

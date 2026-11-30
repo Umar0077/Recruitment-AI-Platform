@@ -35,6 +35,7 @@ let tokenProvider: TokenProvider = async () => null;
 export const setTokenProvider = (fn: TokenProvider) => {
   tokenProvider = fn;
 };
+export const getAuthToken = (forceRefresh?: boolean) => tokenProvider(forceRefresh);
 
 /** Notified when the backend rejects the session (401) or the account (403 ACCOUNT_DISABLED). */
 type AuthFailureListener = (err: ApiError) => void;

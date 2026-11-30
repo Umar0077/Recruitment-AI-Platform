@@ -32,6 +32,7 @@ export class ResponseEnvelopeInterceptor implements NestInterceptor {
       map((body) => {
         // Numeric controller duration only: no SQL, parameters, identity or credentials.
         // Existing pino responseTime measures the full request including guards/serialization.
+        if (res.headersSent) return body;
         res.setHeader("Server-Timing", `handler;dur=${(performance.now() - started).toFixed(1)}`);
         if (body instanceof Paged) return { success: true, data: body.data, meta: { ...body.meta, requestId: req.id } };
         return { success: true, data: body ?? null, meta: { requestId: req.id } };

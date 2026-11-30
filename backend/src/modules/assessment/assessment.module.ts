@@ -21,7 +21,12 @@ class CorrectionDto {
 }
 @Controller("ai")
 export class AssessmentAdminController {
-  constructor(private readonly db: PrismaService, private readonly provider: OpenRouterService, private readonly scope: AccessScope) {}
+  constructor(
+    private readonly db: PrismaService,
+    private readonly provider: OpenRouterService,
+    private readonly scope: AccessScope,
+    private readonly assessment: AssessmentService,
+  ) {}
   @Get("usage") @RequirePermissions(P.USERS_MANAGE)
   usage() { return this.provider.usage(); }
   @Get("rubrics") @RequirePermissions(P.QUESTION_SETS_MANAGE)
@@ -66,7 +71,7 @@ export class AssessmentAdminController {
   }
   @Post("rubrics/:id/approve") @RequirePermissions(P.QUESTION_SETS_MANAGE)
   async approve(@Param("id", ParseUUIDPipe) id: string, @Ctx() ctx: RequestContext) {
-    return this.db.$transaction(async tx => {
+    const res = await this.db.$transaction(async tx => {
       const r = await tx.referenceRubricVersion.findUniqueOrThrow({ where: { id } });
       this.checkRubric(r.content);
       const changed = await tx.referenceRubricVersion.updateMany({ where: { id, status: "DRAFT" }, data: { status: "APPROVED", approvedById: ctx.user.id, approvedAt: new Date() } });
@@ -74,18 +79,76 @@ export class AssessmentAdminController {
       await tx.auditLog.create({ data: { actorUserId: ctx.user.id, action: "rubric.approved", entityType: "rubric", entityId: id } });
       return { approved: true };
     });
+    await this.db.assessmentReport.updateMany({
+      where: { status: "PENDING", phase: "WAITING_FOR_APPROVED_RUBRIC", session: { candidate: { deletedAt: null } } },
+      data: { nextAttemptAt: null, phase: "QUEUED" },
+    });
+    void this.assessment.runOnce().catch(() => undefined);
+    return res;
+  }
+  @Post("rubrics/approve-drafts") @RequirePermissions(P.QUESTION_SETS_MANAGE)
+  async approveAllDrafts(@Ctx() ctx: RequestContext) {
+    const questions = await this.db.question.findMany({
+      where: { version: { status: "PUBLISHED" } },
+      include: { rubrics: { orderBy: { version: "desc" } } },
+    });
+    let approvedCount = 0;
+    await this.db.$transaction(async tx => {
+      const now = new Date();
+      for (const q of questions) {
+        if (q.rubrics.some(r => r.status === "APPROVED")) continue;
+        const latestDraft = q.rubrics.find(r => r.status === "DRAFT");
+        if (!latestDraft) continue;
+        this.checkRubric(latestDraft.content);
+        const changed = await tx.referenceRubricVersion.updateMany({
+          where: { id: latestDraft.id, status: "DRAFT" },
+          data: { status: "APPROVED", approvedById: ctx.user.id, approvedAt: now },
+        });
+        if (changed.count) {
+          approvedCount++;
+          await tx.auditLog.create({ data: { actorUserId: ctx.user.id, action: "rubric.approved", entityType: "rubric", entityId: latestDraft.id } });
+        }
+      }
+    });
+    if (approvedCount > 0) {
+      await this.db.assessmentReport.updateMany({
+        where: { status: "PENDING", phase: "WAITING_FOR_APPROVED_RUBRIC", session: { candidate: { deletedAt: null } } },
+        data: { nextAttemptAt: null, phase: "QUEUED" },
+      });
+      void this.assessment.runOnce().catch(() => undefined);
+    }
+    return { approvedCount };
+  }
+  @Post("reports/:id/retry") @RequirePermissions(P.INTERVIEWS_REVIEW)
+  async retry(@Param("id", ParseUUIDPipe) id: string, @Ctx() ctx: RequestContext) {
+    const r = await this.visible(id, ctx);
+    await this.db.auditLog.create({ data: { actorUserId: ctx.user.id, action: "assessment.retry", entityType: "assessment", entityId: r.id } });
+    return this.assessment.triggerReport(r.id);
+  }
+  @Post("interviews/:sessionId/assess") @RequirePermissions(P.INTERVIEWS_REVIEW)
+  async assessSession(@Param("sessionId", ParseUUIDPipe) sessionId: string, @Ctx() ctx: RequestContext) {
+    const session = await this.db.interviewSession.findFirst({
+      where: { id: sessionId, status: "SUBMITTED", candidate: { deletedAt: null }, application: this.scope.applicationWhere(ctx.user) },
+      select: { id: true },
+    });
+    if (!session) throw new NotFoundException("Submitted active interview not found");
+    const existing = await this.db.assessmentReport.findFirst({ where: { sessionId }, orderBy: { version: "desc" } });
+    const target = existing ?? await this.db.assessmentReport.create({ data: { sessionId, version: 1, status: "PENDING", phase: "QUEUED" } });
+    await this.db.auditLog.create({ data: { actorUserId: ctx.user.id, action: "assessment.triggered", entityType: "assessment", entityId: target.id } });
+    return this.assessment.triggerReport(target.id);
   }
   @Post("reports/:id/reassess") @RequirePermissions(P.INTERVIEWS_REVIEW)
   async reassess(@Param("id", ParseUUIDPipe) id: string, @Ctx() ctx: RequestContext) {
     const r = await this.visible(id, ctx);
-    return this.db.$transaction(async tx => {
+    const created = await this.db.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM interview_sessions WHERE id = ${r.sessionId}::uuid FOR UPDATE`;
       const last = await tx.assessmentReport.findFirstOrThrow({ where: { sessionId: r.sessionId }, orderBy: { version: "desc" } });
       if (["PENDING", "PROCESSING"].includes(last.status)) return last;
-      const created = await tx.assessmentReport.create({ data: { sessionId: r.sessionId, version: last.version + 1 } });
-      await tx.auditLog.create({ data: { actorUserId: ctx.user.id, action: "assessment.reassessment", entityType: "assessment", entityId: created.id, summary: { previous: last.id } } });
-      return created;
+      const row = await tx.assessmentReport.create({ data: { sessionId: r.sessionId, version: last.version + 1, status: "PENDING", phase: "QUEUED" } });
+      await tx.auditLog.create({ data: { actorUserId: ctx.user.id, action: "assessment.reassessment", entityType: "assessment", entityId: row.id, summary: { previous: last.id } } });
+      return row;
     });
+    return this.assessment.triggerReport(created.id);
   }
   @Post("reports/:id/corrections") @RequirePermissions(P.INTERVIEWS_REVIEW)
   async correct(@Param("id", ParseUUIDPipe) id: string, @Body() dto: CorrectionDto, @Ctx() ctx: RequestContext) {

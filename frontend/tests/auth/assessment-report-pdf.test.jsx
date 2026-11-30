@@ -35,6 +35,8 @@ vi.mock("@/lib/data/queries", () => ({
   useApplication: () => ({ isPending: false, isError: false, data: queryState.application, refetch: vi.fn() }),
   useAssessments: () => ({ isPending: false, isError: false, data: queryState.assessments, refetch: vi.fn() }),
   useAssessment: () => ({ isPending: false, isError: false, data: queryState.assessment, refetch: vi.fn() }),
+  useRetryAssessment: () => ({ isPending: false, mutateAsync: vi.fn() }),
+  useTriggerAssessment: () => ({ isPending: false, mutateAsync: vi.fn() }),
   useInterviews: () => ({ isPending: false, isError: false, data: { items: [] }, refetch: vi.fn() }),
 }));
 

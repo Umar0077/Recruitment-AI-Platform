@@ -5,9 +5,9 @@ import { MetricCard } from "./widgets";
 import { GlassCard } from "@/components/ui/primitives";
 import { PageHeader } from "@/components/ui/states";
 
-export function DashboardView({ values, pending, activity, demo = false, loading = false, showMetrics = true }: {
+export function DashboardView({ values, pending, activity, demo = false, loading = false, showMetrics = true, secondaryMetrics }: {
   values: [number | string, number | string, number | string, number | string];
-  pending: ReactNode; activity: ReactNode; demo?: boolean; loading?: boolean; showMetrics?: boolean;
+  pending: ReactNode; activity: ReactNode; demo?: boolean; loading?: boolean; showMetrics?: boolean; secondaryMetrics?: ReactNode;
 }) {
   return <div className="space-y-6">
     <PageHeader title="HR Dashboard" description={demo ? "Fictional demo data · your recruitment workspace preview." : "Your recruitment priorities, in one place."} />
@@ -19,6 +19,7 @@ export function DashboardView({ values, pending, activity, demo = false, loading
         { label: "Selected Candidates", icon: Trophy, href: "/admin/pipeline", hint: "Selected through joined · unique candidates" },
       ].map((item, index) => <MetricCard key={item.label} {...item} loading={loading} value={values[index]} />)}
     </section>}
+    {showMetrics && secondaryMetrics}
     <section aria-labelledby="quick-actions-title"><h2 id="quick-actions-title" className="mb-3 text-lg font-semibold">Quick Actions</h2><div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
       {[["View Candidates", "/admin/candidates"], ["Review Interviews", "/admin/interviews?tab=review"], ["Manage Recruitment Pipeline", "/admin/pipeline"], ["View Reports", "/admin/analytics" ]].filter(([,href]) => showMetrics || href !== "/admin/analytics").map(([label, href]) => <Link key={href} href={href} className="flex min-h-12 items-center justify-between gap-3 rounded-xl border border-subtle bg-panel px-4 py-3 text-sm font-medium transition-colors hover:border-brand/40 hover:bg-brand/5">{label}<ArrowRight className="size-4 shrink-0" aria-hidden /></Link>)}
     </div></section>

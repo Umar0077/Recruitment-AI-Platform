@@ -5,8 +5,8 @@
  * The backend stays authoritative: mutations only report success after the server confirms.
  */
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { api, type ApplicationQuery, type InterviewQuery } from "@/lib/api/endpoints";
-import type { HrReviewStatus, RecruitmentStatus, SaveAnswerInput } from "@/lib/api/types";
+import { api, type ApplicationQuery, type InterviewQuery, type PipelineFilterQuery } from "@/lib/api/endpoints";
+import type { CandidateTrack, HrReviewStatus, RecruitmentStatus, RoleCode, SaveAnswerInput, StaffUser } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/auth-provider";
 
 export const qk = {
@@ -19,11 +19,13 @@ export const qk = {
   timeline: (id: string) => ["application", id, "timeline"] as const,
   assessments: (interviewId: string) => ["assessments", interviewId] as const,
   assessment: (id: string) => ["assessment", id] as const,
-  pipeline: ["pipeline"] as const,
+  pipeline: (q: PipelineFilterQuery = {}) => ["pipeline", q] as const,
   overview: (q: object) => ["analytics", "overview", q] as const,
   activity: (weeks: number) => ["analytics", "activity", weeks] as const,
   notifications: ["notifications"] as const,
-  users: ["users"] as const,
+  users: (q: object = {}) => ["users", q] as const,
+  userDetail: (id: string) => ["users", "detail", id] as const,
+  assignees: ["users", "assignees"] as const,
   questionSets: ["question-sets"] as const,
   jobRoles: ["job-roles"] as const,
 };
@@ -136,9 +138,32 @@ export function useAssessment(reportId?: string) {
   const ready = useReady();
   return useQuery({ queryKey: qk.assessment(reportId ?? ""), queryFn: ({ signal }) => api.assessments.get(reportId!, { signal }), enabled: ready && !!reportId, refetchInterval: query => ["PENDING", "PROCESSING"].includes(query.state.data?.status ?? "") ? 15000 : false });
 }
-export function usePipelineCounts() {
+export function useRetryAssessment(interviewId?: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (reportId: string) => api.assessments.retry(reportId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["assessments"] });
+      void qc.invalidateQueries({ queryKey: ["assessment"] });
+      if (interviewId) void qc.invalidateQueries({ queryKey: qk.assessments(interviewId) });
+    },
+  });
+}
+export function useTriggerAssessment(interviewId?: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (sessionId: string) => api.assessments.assessSession(sessionId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["assessments"] });
+      void qc.invalidateQueries({ queryKey: ["assessment"] });
+      void qc.invalidateQueries({ queryKey: ["interviews"] });
+      if (interviewId) void qc.invalidateQueries({ queryKey: qk.assessments(interviewId) });
+    },
+  });
+}
+export function usePipelineCounts(q: PipelineFilterQuery = {}) {
   const ready = useReady();
-  return useQuery({ queryKey: qk.pipeline, queryFn: ({ signal }) => api.recruitment.pipeline({ signal }), enabled: ready });
+  return useQuery({ queryKey: qk.pipeline(q), queryFn: ({ signal }) => api.recruitment.pipeline(q, { signal }), enabled: ready });
 }
 export function useOverview(q: { from?: string; to?: string } = {}, enabled = true) {
   const ready = useReady();
@@ -158,9 +183,23 @@ export function useNotifications() {
   // No push channel exists yet: refresh when the window regains focus and every 2 minutes while open.
   return useQuery({ queryKey: qk.notifications, queryFn: ({ signal }) => api.notifications.list({ limit: 20 }, { signal }), enabled: ready && staff, refetchInterval: 120_000 });
 }
-export function useUsers(enabled: boolean) {
+export function useUsers(
+  arg: boolean | { page?: number; limit?: number; search?: string; role?: RoleCode; status?: StaffUser["status"]; includeDeleted?: boolean } = {},
+  enabledArg = true,
+) {
   const ready = useReady();
-  return useQuery({ queryKey: qk.users, queryFn: ({ signal }) => api.users.list({ limit: 100 }, { signal }), enabled: ready && enabled });
+  const isBool = typeof arg === "boolean";
+  const q = isBool ? { limit: 100 } : arg;
+  const enabled = isBool ? arg : enabledArg;
+  return useQuery({ queryKey: qk.users(q), queryFn: ({ signal }) => api.users.list(q, { signal }), enabled: ready && enabled, placeholderData: keepPreviousData });
+}
+export function useUserDetail(userId?: string) {
+  const ready = useReady();
+  return useQuery({ queryKey: qk.userDetail(userId ?? ""), queryFn: ({ signal }) => api.users.detail(userId!, { signal }), enabled: ready && !!userId });
+}
+export function useStaffAssignees(enabled = true) {
+  const ready = useReady();
+  return useQuery({ queryKey: qk.assignees, queryFn: ({ signal }) => api.users.assignees({ signal }), enabled: ready && enabled, staleTime: 60_000 });
 }
 export function useQuestionSets() {
   const ready = useReady();
@@ -173,7 +212,9 @@ export function useJobRoles() {
 
 /** After any HR mutation: refresh every view that shows recruitment state, so screens stay consistent. */
 function refreshRecruitment(qc: QueryClient, applicationId?: string) {
-  for (const key of [["applications"], ["interviews"], ["interview"], ["pipeline"], ["analytics"], ["notifications"]]) void qc.invalidateQueries({ queryKey: key });
+  for (const key of [["applications"], ["interviews"], ["interview"], ["assessments"], ["assessment"], ["pipeline"], ["analytics"], ["notifications"], ["users"], ["admin-accounts"]]) {
+    void qc.invalidateQueries({ queryKey: key });
+  }
   if (applicationId) void qc.invalidateQueries({ queryKey: qk.application(applicationId) });
 }
 
@@ -225,9 +266,74 @@ export function useMoveApplication() {
 export function useUpdateUser() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (v: { userId: string; roles?: import("@/lib/api/types").RoleCode[]; status?: import("@/lib/api/types").StaffUser["status"] }) =>
+    mutationFn: (v: { userId: string; roles?: RoleCode[]; status?: StaffUser["status"] }) =>
       v.roles ? api.users.setRoles(v.userId, v.roles) : api.users.setStatus(v.userId, v.status!),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: qk.users }),
+    onSuccess: () => refreshRecruitment(qc),
+  });
+}
+
+export function useCreateUser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: api.users.create,
+    onSuccess: () => refreshRecruitment(qc),
+  });
+}
+
+export function useUpdateUserProfile() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ userId, body }: { userId: string; body: { displayName?: string; email?: string; phone?: string; location?: string; category?: CandidateTrack } }) =>
+      api.users.updateProfile(userId, body),
+    onSuccess: () => refreshRecruitment(qc),
+  });
+}
+
+export function useDeleteUser() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ userId, reason }: { userId: string; reason?: string }) => api.users.remove(userId, { confirm: true, reason }),
+    onSuccess: () => refreshRecruitment(qc),
+  });
+}
+
+export function useRequestUserDeletion() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ userId, reason }: { userId: string; reason?: string }) => api.users.requestDeletion(userId, reason),
+    onSuccess: () => refreshRecruitment(qc),
+  });
+}
+
+export function useCreateCandidate() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: api.candidates.create,
+    onSuccess: () => refreshRecruitment(qc),
+  });
+}
+
+export function useAssignApplication(applicationId?: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, recruiterId }: { id?: string; recruiterId: string | null }) => api.applications.assign(id ?? applicationId!, recruiterId),
+    onSuccess: (_r, v) => refreshRecruitment(qc, v.id ?? applicationId),
+  });
+}
+
+export function useSetCandidateAccountStatus(applicationId?: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ candidateId, status }: { candidateId: string; status: "ACTIVE" | "DISABLED" }) => api.candidates.setAccountStatus(candidateId, status),
+    onSuccess: () => refreshRecruitment(qc, applicationId),
+  });
+}
+
+export function useDeleteCandidateAccount() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ candidateId, reason }: { candidateId: string; reason?: string }) => api.candidates.deleteAccount(candidateId, { confirm: true, reason }),
+    onSuccess: () => refreshRecruitment(qc),
   });
 }
 

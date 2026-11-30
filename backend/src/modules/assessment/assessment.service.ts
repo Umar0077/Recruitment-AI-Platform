@@ -5,6 +5,7 @@ import { PrismaService } from "../../database/prisma.service";
 import type { EnvironmentVariables } from "../../config/env.validation";
 import { analyze } from "./nlp";
 import { FINDINGS_SCHEMA, PROMPT_VERSION, RUBRIC_SCHEMA, SYSTEM_PROMPT, validateFindings, validateSchema, type Rubric } from "./contracts";
+import { computeOverallAnalysis, type NlpQuestionMetric } from "./overall-analysis";
 import { OpenRouterService, ProviderFailure } from "./openrouter.service";
 export const json = (value: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 
@@ -13,9 +14,10 @@ export const json = (value: unknown): Prisma.InputJsonValue => JSON.parse(JSON.s
 export class AssessmentService implements OnApplicationBootstrap, OnModuleDestroy {
   private timer?: NodeJS.Timeout;
   private running = false;
-  constructor(private readonly db: PrismaService, private readonly provider: OpenRouterService, private readonly config: ConfigService<EnvironmentVariables, true>) {}
+  constructor(private readonly db: PrismaService, private readonly provider: OpenRouterService, private readonly config: ConfigService<EnvironmentVariables, true>) { }
   onApplicationBootstrap() {
     if (this.config.get("JOBS_IN_PROCESS", { infer: true }) && this.config.get("NODE_ENV", { infer: true }) !== "test") {
+      setTimeout(() => { void this.runOnce().catch(() => undefined); }, 2000).unref();
       this.timer = setInterval(() => { void this.runOnce().catch(() => undefined); }, 15000);
       this.timer.unref();
     }
@@ -28,17 +30,60 @@ export class AssessmentService implements OnApplicationBootstrap, OnModuleDestro
       // A lost worker never leaves an assessment labelled as successfully generated.
       await this.db.assessmentReport.updateMany({ where: { status: "PROCESSING", processingAt: { lt: new Date(Date.now() - 300000) } }, data: { status: "FAILED", phase: "FAILED", failureReason: "WORKER_INTERRUPTED", processingAt: null } });
       const report = await this.db.$transaction(async tx => {
-        const rows = await tx.$queryRaw<{ id: string }[]>`SELECT r.id FROM assessment_reports r JOIN interview_sessions s ON s.id = r.session_id WHERE r.status = 'PENDING' AND s.status = 'SUBMITTED' AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= NOW()) ORDER BY r.created_at FOR UPDATE OF r SKIP LOCKED LIMIT 1`;
+        const rows = await tx.$queryRaw<{ id: string }[]>`SELECT r.id FROM assessment_reports r JOIN interview_sessions s ON s.id = r.session_id JOIN candidates c ON c.id = s.candidate_id WHERE r.status = 'PENDING' AND s.status = 'SUBMITTED' AND c.deleted_at IS NULL AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= NOW()) ORDER BY r.created_at FOR UPDATE OF r SKIP LOCKED LIMIT 1`;
         if (!rows[0]) return null;
         return tx.assessmentReport.update({ where: { id: rows[0].id }, data: { status: "PROCESSING", phase: "NLP_PROCESSING", processingAt: new Date() } });
       });
       if (report) await this.process(report.id);
     } finally { this.running = false; }
   }
+  async triggerReport(id: string) {
+    const claimed = await this.db.$transaction(async tx => {
+      const rows = await tx.$queryRaw<{ id: string; status: string }[]>`
+        SELECT r.id, r.status FROM assessment_reports r
+        JOIN interview_sessions s ON s.id = r.session_id
+        JOIN candidates c ON c.id = s.candidate_id
+        WHERE r.id = ${id}::uuid AND s.status = 'SUBMITTED' AND c.deleted_at IS NULL
+        FOR UPDATE OF r`;
+      if (!rows[0]) return null;
+      if (rows[0].status === "COMPLETED") return "already_completed" as const;
+      if (rows[0].status === "PROCESSING") return "already_processing" as const;
+      await tx.assessmentReport.update({
+        where: { id },
+        data: { status: "PROCESSING", phase: "NLP_PROCESSING", processingAt: new Date(), nextAttemptAt: null, failureReason: null },
+      });
+      return "claimed" as const;
+    });
+    if (claimed === "claimed") {
+      await this.process(id);
+    }
+    return this.db.assessmentReport.findUnique({ where: { id } });
+  }
+
   async process(id: string) {
     try {
-      const report = await this.db.assessmentReport.findUniqueOrThrow({ where: { id }, include: { session: { include: { questions: { orderBy: { position: "asc" } }, answers: true, questionSetVersion: true, jobRole: true } } } });
+      const report = await this.db.assessmentReport.findUniqueOrThrow({
+        where: { id },
+        include: {
+          session: {
+            include: {
+              candidate: { select: { deletedAt: true } },
+              questions: { orderBy: { position: "asc" } },
+              answers: true,
+              questionSetVersion: true,
+              jobRole: true,
+            },
+          },
+        },
+      });
       if (report.status !== "PROCESSING" || report.session.status !== "SUBMITTED") return;
+      if (report.session.candidate?.deletedAt) {
+        await this.db.assessmentReport.update({
+          where: { id },
+          data: { status: "FAILED", phase: "CANCELLED_CANDIDATE_DELETED", failureReason: "CANDIDATE_DELETED", processingAt: null, nextAttemptAt: null },
+        });
+        return;
+      }
       const s = report.session;
       if (!s.questions.length || s.questions.length > 4 || s.answers.filter(a => a.confirmed).length !== s.questions.length) throw new ProviderFailure("INVALID_CONFIRMED_ANSWERS");
       let snapshot = report.rubricSnapshot as { questionId: string; rubricId: string; version: number; content: Rubric }[] | null;
@@ -67,8 +112,49 @@ export class AssessmentService implements OnApplicationBootstrap, OnModuleDestro
       await this.db.assessmentReport.update({ where: { id }, data: { phase: "LLM_PROCESSING" } });
       const raw = await this.provider.request({ system: SYSTEM_PROMPT, input: { track: s.jobRole.track, questionSetVersion: s.questionSetVersion.versionCode, questions: input.map(({ answerId: _answerId, ...q }) => q) }, schema: FINDINGS_SCHEMA, synthetic: false, purpose: "assessment", reportId: id, attempt: attempts, validate: v => validateFindings(v, input) });
       const findings = validateFindings(raw, input);
+      const nlpRows = input.map(i => ({ ...i.nlp, answerId: i.answerId })) as unknown as NlpQuestionMetric[];
+      const generatedAt = new Date();
+      const overallAnalysis = computeOverallAnalysis({
+        status: "COMPLETED",
+        generatedAt,
+        totalQuestions: s.questions.length,
+        findings,
+        nlp: nlpRows,
+        rubricSnapshot: snapshot,
+      });
       await this.db.$transaction(async tx => {
-        await tx.assessmentReport.update({ where: { id }, data: { status: "COMPLETED", phase: "HUMAN_REVIEW_REQUIRED", findings: json(findings), provider: "OpenRouter", model: this.provider.settings.OPENROUTER_MODEL, generatedAt: new Date(), failureReason: null, processingAt: null, nextAttemptAt: null, summary: "Evidence-based observations require human review. Factual claims are not independently verified." } });
+        await tx.assessmentReport.update({
+          where: { id },
+          data: {
+            status: "COMPLETED",
+            phase: "HUMAN_REVIEW_REQUIRED",
+            findings: json({ ...findings, overallAnalysis }),
+            provider: "OpenRouter",
+            model: this.provider.settings.OPENROUTER_MODEL,
+            generatedAt,
+            failureReason: null,
+            processingAt: null,
+            nextAttemptAt: null,
+            summary: "Evidence-based observations require human review. Factual claims are not independently verified.",
+          },
+        });
+        await tx.assessmentCriterion.deleteMany({ where: { reportId: id } });
+        for (let idx = 0; idx < s.questions.length; idx++) {
+          const sq = s.questions[idx]!;
+          const qf = findings.questions.find(q => q.questionId === sq.code);
+          if (!qf) continue;
+          await tx.assessmentCriterion.create({
+            data: {
+              reportId: id,
+              code: sq.code,
+              label: `${sq.code} · ${sq.categorySnapshot}`,
+              position: sq.position ?? idx + 1,
+              score: qf.relevanceScore,
+              explanation: `Relevance ${qf.relevanceScore}/4 (${qf.relevance.replaceAll("_", " ")}) · ${qf.objectivelyAssessable && qf.accuracyScore !== null ? `Objective Accuracy ${qf.accuracyScore}%` : "Not objectively verifiable / Requires Human Review"}`,
+            },
+          });
+        }
+        await tx.assessmentObservation.deleteMany({ where: { reportId: id } });
         await tx.assessmentObservation.createMany({ data: findings.questions.flatMap(q => [...q.strengths.map(o => ({ reportId: id, questionCode: q.questionId, kind: "STRENGTH" as const, text: o.observation })), ...q.reviewPoints.map(o => ({ reportId: id, questionCode: q.questionId, kind: "REVIEW_AREA" as const, text: o.observation }))]) });
       });
     } catch (error) {

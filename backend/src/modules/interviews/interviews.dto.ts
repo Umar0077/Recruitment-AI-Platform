@@ -37,6 +37,7 @@ export class InterviewListQueryDto extends PageQueryDto {
   @ApiPropertyOptional() @IsOptional() @Transform(({ value }) => value === true || value === "true") @IsBoolean() reviewOpen?: boolean;
   @ApiPropertyOptional({ format: "date-time" }) @IsOptional() @IsDateString() from?: string;
   @ApiPropertyOptional({ format: "date-time" }) @IsOptional() @IsDateString() to?: string;
+  @ApiPropertyOptional() @IsOptional() @Transform(({ value }) => value === true || value === "true") @IsBoolean() archived?: boolean;
   @ApiPropertyOptional({ enum: INTERVIEW_SORT_FIELDS, default: "createdAt" }) @IsOptional() @IsIn(INTERVIEW_SORT_FIELDS) sortBy: (typeof INTERVIEW_SORT_FIELDS)[number] = "createdAt";
 }
 
@@ -48,4 +49,19 @@ export class StartInterviewDto {
 export class InitialInterviewDto {
  @IsOptional() @IsIn(["FE-CLOSER", "CSR-FRESHER"]) roleCode?: string;
  @IsOptional() @IsUUID() applicationId?: string;
+}
+
+export class RecordConsentDto {
+  @IsBoolean() interviewConsent!: boolean;
+  @IsBoolean() cameraConsent!: boolean;
+  @IsBoolean() microphoneConsent!: boolean;
+  @IsBoolean() screenConsent!: boolean;
+  @IsOptional() @IsBoolean() monitoringConsent?: boolean;
+  @IsString() @MaxLength(200) policyReference!: string;
+  @IsString() @MaxLength(80) consentVersion!: string;
+}
+
+export class WithdrawConsentDto {
+  @IsOptional() @IsString() @MaxLength(300) reason?: string;
+  @IsOptional() @IsBoolean() requestAlternative?: boolean;
 }

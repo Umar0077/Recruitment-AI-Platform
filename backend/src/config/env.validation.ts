@@ -8,6 +8,10 @@ const toBool = ({ value }: { value: unknown }) => value === true || value === "t
 export class EnvironmentVariables {
   @IsIn(["approved", "local_test"]) RECORDING_MODE = "approved";
   @IsIn(["bucket", "probe"]) RECORDING_S3_CORS_MODE = "bucket";
+  @IsIn(["s3", "local"]) RECORDING_STORAGE_DRIVER: "s3" | "local" = "s3";
+  @IsString() RECORDING_LOCAL_DIR = "../recording-artifacts/private-media";
+  @IsString() RECORDING_SIGNING_SECRET = "";
+  @IsInt() @Min(2000) @Max(30000) @Transform(({ value }) => Number(value)) RECORDING_CHUNK_INTERVAL_MS = 6000;
   @IsBoolean() @Transform(toBool) RECORDING_ENABLED = false;
   @IsBoolean() @Transform(toBool) RECORDING_UPLOAD_ENABLED = false;
   @IsBoolean() @Transform(toBool) RECORDING_MONITORING_ENABLED = false;
@@ -128,22 +132,28 @@ export class EnvironmentVariables {
   RATE_LIMIT_PER_MINUTE = 300;
 
   @IsBoolean() @Transform(toBool)
-  MODEL_LAB_ENABLED = false;
+  DEEPGRAM_STT_ENABLED = true;
 
   @IsString()
-  V5_SERVICE_URL = "http://127.0.0.1:8765";
+  DEEPGRAM_API_KEY = "";
+
+  @IsString() @MinLength(2)
+  DEEPGRAM_STT_MODEL = "nova-3";
+
+  @IsString() @MinLength(2)
+  DEEPGRAM_STT_LANGUAGE = "en-US";
+
+  @IsBoolean() @Transform(toBool)
+  DEEPGRAM_STT_INTERIM_RESULTS = true;
+
+  @IsInt() @Min(100) @Max(5000) @Transform(({ value }) => Number(value))
+  DEEPGRAM_STT_ENDPOINTING_MS = 400;
+
+  @IsBoolean() @Transform(toBool)
+  DEEPGRAM_STT_SMART_FORMAT = true;
 
   @IsString()
-  V5_SERVICE_TOKEN = "";
-
-  @IsInt() @Min(500) @Max(60000) @Transform(({ value }) => Number(value))
-  V5_REQUEST_TIMEOUT_MS = 18000;
-
-  @IsInt() @Min(1024) @Max(20000000) @Transform(({ value }) => Number(value))
-  V5_MAX_UPLOAD_BYTES = 10000000;
-
-  @IsInt() @Min(1) @Max(16) @Transform(({ value }) => Number(value))
-  V5_MAX_CONCURRENT_REQUESTS = 2;
+  DEEPGRAM_STT_WS_URL = "wss://api.deepgram.com/v1/listen";
 }
 
 export function validateEnv(config: Record<string, unknown>) {
@@ -172,23 +182,12 @@ export function validateEnv(config: Record<string, unknown>) {
     if (endpoint.protocol !== "https:" && (env.NODE_ENV === "production" || !["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname))) throw new Error("Recording storage requires HTTPS outside local development.");
   }
   if (env.RECORDING_ENABLED && env.RECORDING_UPLOAD_ENABLED && (env.RECORDING_RETENTION_DAYS < 1 || !env.RECORDING_POLICY_REFERENCE.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(env.RECORDING_SUPPORT_EMAIL))) throw new Error("Enable recording only with approved retention, policy reference and support email.");
+  if (env.NODE_ENV === "production" && env.RECORDING_ENABLED && env.RECORDING_STORAGE_DRIVER === "local" && env.RECORDING_SIGNING_SECRET.trim().length < 32) {
+    throw new Error("RECORDING_SIGNING_SECRET (min 32 chars) is required for local recording storage in production.");
+  }
   const providers = env.AUTH_ALLOWED_PROVIDERS.split(",").map(p => p.trim());
   if (providers.some(p => !["google.com", "password"].includes(p))) {
     throw new Error("AUTH_ALLOWED_PROVIDERS must contain only google.com and/or password.");
-  }
-  if (env.V5_SERVICE_URL.trim()) {
-    let v5Url: URL;
-    try {
-      v5Url = new URL(env.V5_SERVICE_URL.trim());
-    } catch {
-      throw new Error("V5_SERVICE_URL must be a valid HTTP(S) base URL.");
-    }
-    if (v5Url.username || v5Url.password || v5Url.search || v5Url.hash || !["http:", "https:"].includes(v5Url.protocol)) {
-      throw new Error("V5_SERVICE_URL must be a clean HTTP(S) origin without credentials or query parameters.");
-    }
-    if (env.NODE_ENV === "production" && v5Url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(v5Url.hostname)) {
-      throw new Error("V5_SERVICE_URL requires HTTPS outside loopback in production.");
-    }
   }
   return env;
 }

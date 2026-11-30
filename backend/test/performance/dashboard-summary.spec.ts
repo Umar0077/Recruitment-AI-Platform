@@ -11,11 +11,18 @@ describe("bounded dashboard metrics", () => {
     const reviewCount = jest.fn().mockResolvedValue(3);
     const controller = new AnalyticsController({ candidate:{count:candidateCount},interviewSession:{count:interviewCount},hrReview:{count:reviewCount} } as never, {get:()=>env} as never);
     const result = await controller.summary();
-    expect(result).toEqual({includeSample:env!=="production",candidates:{total:12,selected:2},interviews:{completed:7},reviews:{pending:3}});
+    expect(result).toMatchObject({
+      includeSample: env !== "production",
+      candidates: { total: 12, selected: 2 },
+      applications: { total: 0 },
+      interviews: { completed: 7, active: 7, pending: 7 },
+      reviews: { pending: 3 },
+      recordings: { available: 0 },
+    });
     expect(candidateCount).toHaveBeenCalledTimes(2);
-    expect(interviewCount).toHaveBeenCalledTimes(1);
+    expect(interviewCount).toHaveBeenCalledTimes(3);
     expect(reviewCount).toHaveBeenCalledTimes(1);
-    expect(candidateCount.mock.calls[0][0].where).toEqual(env === "production" ? {isSample:false} : {});
+    expect(candidateCount.mock.calls[0][0].where).toEqual(env === "production" ? { isSample: false, deletedAt: null } : { deletedAt: null });
     expect(candidateCount.mock.calls[1][0].where.applications.some.status.in).toContain("JOINED");
     expect(interviewCount.mock.calls[0][0].where.status).toBe("SUBMITTED");
   });

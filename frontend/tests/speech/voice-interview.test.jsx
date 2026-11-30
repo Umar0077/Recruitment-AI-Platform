@@ -86,8 +86,8 @@ describe("candidate answer lifecycle with mocked browser events", () => {
     useAudioSettings.setState({ muted: false }); setup(); await begin(); await act(async () => spoken[0].onerror({ error: "not-allowed" })); fireEvent.click(screen.getByRole("button", { name: "Enable Audio" })); act(() => spoken[1].onstart());
     fireEvent.click(screen.getByRole("button", { name: "Mute interviewer" })); await flush(); expect(screen.getByRole("button", { name: "Start recording answer" }).disabled).toBe(false);
   });
-  it("never allows voice testing to overlap candidate recognition", async () => {
-    setup(); await begin(); fireEvent.click(screen.getByRole("button", { name: "Start recording answer" })); await flush(); await act(async () => recs[0].onstart()); fireEvent.click(screen.getByRole("button", { name: "Audio settings" })); expect(screen.getByRole("button", { name: "Test Interviewer Voice" }).disabled).toBe(true);
+  it("hides advanced audio settings from candidate interview controls", async () => {
+    setup(); await begin(); fireEvent.click(screen.getByRole("button", { name: "Start recording answer" })); await flush(); await act(async () => recs[0].onstart()); expect(screen.queryByRole("button", { name: "Audio settings" })).toBeNull();
   });
 });
 describe("hook and formatting safeguards", () => {

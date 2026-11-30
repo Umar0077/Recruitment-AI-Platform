@@ -8,12 +8,13 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { AlertTriangle, Camera, CameraOff, CheckCircle2, HelpCircle, Keyboard, Loader2, Pause, PhoneOff, Play, RotateCcw, Settings2, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
+import { AlertTriangle, Camera, CameraOff, CheckCircle2, HelpCircle, Keyboard, Loader2, Maximize2, Minimize2, Pause, PhoneOff, Play, RefreshCw, RotateCcw, Volume2, VolumeX, Wifi, WifiOff } from "lucide-react";
 import { toast } from "sonner";
 import type { InterviewQuestion } from "@/types";
+import type { RecordingSnapshot } from "@/services/recording/types";
 import { Button } from "@/components/ui/button";
 import { Badge, Textarea } from "@/components/ui/primitives";
-import { Drawer, Tooltip } from "@/components/ui/overlays";
+import { Tooltip } from "@/components/ui/overlays";
 import { AppLogo } from "@/components/ui/brand";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import { PoweredByConnectivo } from "@/components/ui/powered-by";
@@ -21,12 +22,11 @@ import { CoreFallback } from "@/components/visuals/core-fallback";
 import type { CoreState } from "@/components/visuals/ai-core";
 import { AudioWaveform, CameraPreview, InterviewProgress, ResponseTimer } from "./parts";
 import { LiveLevelMeter, MicButton, type MicButtonState } from "./voice-controls";
-import { AudioSettingsPanel } from "./audio-settings";
 import { initialVoice, STATE_LABEL, voiceReducer, type InputMode, type VoiceState } from "./voice-machine";
 import { useTextToSpeech, TTS_STATUS_LABEL } from "@/hooks/speech/use-text-to-speech";
 import { useSpeechRecognition } from "@/hooks/speech/use-speech-recognition";
 import { useMicrophone } from "@/hooks/speech/use-microphone";
-import { useAudioSettings } from "@/hooks/speech/use-audio-settings";
+import { useAudioSettings, useSyncAdminVoiceSettings } from "@/hooks/speech/use-audio-settings";
 import { cn, formatDuration } from "@/lib/utils";
 import { EASE } from "@/components/motion";
 import { cleanTranscript, type AnswerTranscriptMetadata } from "@/services/speech/transcript";
@@ -38,6 +38,7 @@ const coreFor = (s: VoiceState): CoreState =>
 
 export interface VoiceInterviewProps {
   variant: "session" | "embedded";
+  sessionId?: string;
   questions: InterviewQuestion[];
   startIndex?: number;
   candidateName: string;
@@ -45,6 +46,19 @@ export interface VoiceInterviewProps {
   responseSeconds: number;
   practice?: boolean;
   recordingStream?: MediaStream;
+  recordingSnapshot?: RecordingSnapshot;
+  fullscreen?: {
+    active: boolean;
+    supported: boolean;
+    exitedUnexpectedly: boolean;
+    wakeLockActive: boolean;
+    error: string;
+    enter: () => Promise<boolean>;
+    exit: () => Promise<void>;
+    toggle: () => Promise<void>;
+    dismissExitNotice: () => void;
+  };
+  onReviewRecording?: () => void;
   /**
    * Called when the candidate confirms an answer. If it returns a Promise (API mode), the interview waits:
    * it shows "Saving…", advances only after the promise resolves, and on rejection keeps the text and offers Retry.
@@ -68,18 +82,24 @@ function useOnline() {
   return online;
 }
 
-export function VoiceInterview({ variant, questions, startIndex = 0, candidateName, roleTitle, responseSeconds, practice, recordingStream, onAnswerConfirmed, onComplete, onExit, onHelp }: VoiceInterviewProps) {
+export function VoiceInterview({ variant, sessionId, questions, startIndex = 0, candidateName, roleTitle, responseSeconds, practice, recordingStream, recordingSnapshot, fullscreen, onReviewRecording, onAnswerConfirmed, onComplete, onExit, onHelp }: VoiceInterviewProps) {
   const [m, dispatch] = useReducer(voiceReducer, startIndex, initialVoice);
   const tts = useTextToSpeech();
   const cancelSpeech = tts.cancel;
-  const stt = useSpeechRecognition();
   const mic = useMicrophone(recordingStream);
+  const currentQuestion = questions[m.index];
+  const stt = useSpeechRecognition(
+    sessionId && !practice
+      ? { mode: "deepgram", interviewId: sessionId, questionCode: currentQuestion?.id, getStream: () => mic.stream.current }
+      : { mode: "browser" },
+  );
   const muted = useAudioSettings((s) => s.muted);
   const setAudio = useAudioSettings((s) => s.set);
+  useSyncAdminVoiceSettings(m.status === "idle");
   const reduce = useReducedMotion();
   const online = useOnline();
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [camStream, setCamStream] = useState<MediaStream | null>(null);
+  const [camIssue, setCamIssue] = useState<"disconnected" | "permission_revoked" | null>(null);
   const [remaining, setRemaining] = useState(responseSeconds);
   const spokenKey = useRef("");
   const busy = useRef(false);
@@ -94,9 +114,77 @@ export function VoiceInterview({ variant, questions, startIndex = 0, candidateNa
   const recognitionLanguage = useRef("en-US");
   const cameraId = useRef(0), cameraPending = useRef(false), camera = useRef<MediaStream | null>(null);
   useEffect(() => {
-    if (recordingStream) { cameraId.current++; camera.current?.getTracks().forEach(track => track.stop()); camera.current = null; setCamStream(null); }
-  }, [recordingStream]);
-  const [samplePlaying, setSamplePlaying] = useState(false);
+    if (recordingStream) {
+      cameraId.current++;
+      camera.current?.getTracks().forEach((track) => track.stop());
+      camera.current = null;
+      setCamStream(null);
+      setCamIssue(null);
+      return;
+    }
+    if (variant !== "session" || practice || !navigator.mediaDevices?.getUserMedia || !navigator.permissions?.query) return;
+    let cancelled = false;
+    let permRef: PermissionStatus | undefined;
+    let onPermChange: (() => void) | undefined;
+    const attachTrackWatch = (stream: MediaStream) => {
+      for (const track of stream.getVideoTracks()) {
+        track.addEventListener(
+          "ended",
+          () => {
+            if (cancelled || !mounted.current) return;
+            camera.current = null;
+            setCamStream(null);
+            setCamIssue(permRef?.state === "denied" ? "permission_revoked" : "disconnected");
+          },
+          { once: true },
+        );
+      }
+    };
+    navigator.permissions
+      .query({ name: "camera" as PermissionName })
+      .then(async (perm) => {
+        if (cancelled) return;
+        permRef = perm;
+        onPermChange = () => {
+          if (cancelled || !mounted.current) return;
+          if (perm.state === "denied") {
+            camera.current?.getTracks().forEach((t) => t.stop());
+            camera.current = null;
+            setCamStream(null);
+            setCamIssue("permission_revoked");
+          }
+        };
+        perm.addEventListener?.("change", onPermChange);
+        if (perm.state === "denied") {
+          setCamIssue("permission_revoked");
+          return;
+        }
+        if (perm.state !== "granted" || camera.current || cameraPending.current) return;
+        const id = ++cameraId.current;
+        cameraPending.current = true;
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 } }, audio: false });
+          if (cancelled || !mounted.current || id !== cameraId.current) {
+            stream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          camera.current = stream;
+          setCamIssue(null);
+          attachTrackWatch(stream);
+          setCamStream(stream);
+        } catch {
+          // Non-fatal: candidate can toggle preview manually
+        } finally {
+          cameraPending.current = false;
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+      if (permRef && onPermChange) permRef.removeEventListener?.("change", onPermChange);
+    };
+  }, [recordingStream, variant, practice]);
+  const samplePlaying = false;
   const sampleRef = useRef(false);
   useEffect(() => { const sessions = [captureId, playbackId, cameraId]; mounted.current = true; return () => { mounted.current = false; sessions.forEach(session => session.current++); camera.current?.getTracks().forEach(track => track.stop()); }; }, []);
 
@@ -263,6 +351,9 @@ export function VoiceInterview({ variant, questions, startIndex = 0, candidateNa
     tts.cancel();
     stt.abort();
     mic.close();
+    camera.current?.getTracks().forEach((t) => t.stop());
+    camera.current = null;
+    setCamStream(null);
     const t = setTimeout(() => { onComplete(); dispatch({ type: "SUBMITTED" }); }, 0);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -390,11 +481,24 @@ export function VoiceInterview({ variant, questions, startIndex = 0, candidateNa
                   <div className="min-h-[120px] rounded-xl border border-subtle bg-overlay/[0.02] p-4" aria-live="polite">
                     {m.status === "microphone_initializing" && <Button size="sm" variant="ghost" onClick={() => { captureId.current++; busy.current = false; stt.abort(); mic.close(); dispatch({ type: "MIC_CANCEL" }); }}>Cancel microphone start</Button>}
                     <LiveLevelMeter getLevel={mic.getLevel} active={m.status === "listening"} className="mb-3 h-8 justify-start" />
+                    {stt.providerId === "deepgram-nova-3" && (
+                      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+                        <Badge tone={stt.connectionState === "connected" ? "cyan" : stt.connectionState === "connecting" ? "warning" : "neutral"} dot={false}>
+                          Deepgram Nova-3 · {stt.connectionState === "connected" ? "Streaming" : stt.connectionState === "connecting" ? "Connecting…" : "Standby"}
+                        </Badge>
+                        {stt.speechDetected && <span className="text-emerald-400">Speech detected</span>}
+                      </div>
+                    )}
                     {stt.finalText || stt.interim ? (
-                      <p className="text-[15px] leading-relaxed text-fg">
-                        {stt.originalText}<span className="sr-only">{stt.hasUnfinalized ? " (includes interim words)" : ""}</span>
-                        {stt.hasUnfinalized && <span className="mt-2 block text-xs text-fg-muted">Interim words may change as recognition continues.</span>}
-                      </p>
+                      <div className="space-y-1.5 text-[15px] leading-relaxed text-fg">
+                        {stt.finalText && <p className="text-fg">{stt.finalText}</p>}
+                        {stt.interim && (
+                          <p className="italic text-fg-muted">
+                            {stt.interim}
+                            <span className="ml-2 text-[11px] not-italic text-fg-disabled">(live interim)</span>
+                          </p>
+                        )}
+                      </div>
                     ) : (
                       <p className="text-sm text-fg-muted">{m.status === "microphone_initializing" ? "Starting the microphone…" : m.status === "transcribing" ? "Finishing transcription…" : "Speak naturally — your words appear here as they are recognised."}</p>
                     )}
@@ -494,11 +598,93 @@ export function VoiceInterview({ variant, questions, startIndex = 0, candidateNa
         </div>
 
         <div className="surface rounded-2xl p-3">
-          <CameraPreview className="aspect-video" stream={recordingStream ?? camStream} name={candidateName} micOn={m.status === "listening"} camOn={!!(recordingStream?.getVideoTracks().length || camStream)} label={recordingStream ? "Recording devices — see recording controls above" : camStream ? "Your camera preview — not recorded" : "Camera preview is off"} />
-          <div className="mt-3 flex items-center justify-between gap-2 px-1">
-            <p className="text-xs text-fg-muted">{recordingStream ? "Consented recording sources are active." : camStream ? "Preview only — not recorded." : "Optional local camera preview."}</p>
-            {!recordingStream && <Button size="sm" variant="secondary" onClick={() => void toggleCamera()}>{camStream ? <><CameraOff />Hide</> : <><Camera />Show camera</>}</Button>}
-          </div>
+          {(() => {
+            const activeStream = recordingStream ?? camStream;
+            const liveVideo = !!activeStream?.getVideoTracks().some((t) => t.readyState === "live");
+            const liveAudio = m.status === "listening" || !!recordingStream?.getAudioTracks().some((t) => t.readyState === "live");
+            const recActive = recordingSnapshot?.state === "RECORDING";
+            const camHealthState: "active" | "off" | "disconnected" | "permission_revoked" = liveVideo
+              ? "active"
+              : recordingSnapshot?.cameraPermission === "revoked" || camIssue === "permission_revoked"
+                ? "permission_revoked"
+                : recordingSnapshot?.interrupted || recordingSnapshot?.cameraConnected === false && recordingSnapshot.state !== "NOT_REQUESTED" || camIssue === "disconnected"
+                  ? "disconnected"
+                  : "off";
+            return (
+              <>
+                <CameraPreview
+                  className="aspect-video"
+                  stream={activeStream}
+                  name={candidateName}
+                  micOn={liveAudio}
+                  camOn={liveVideo}
+                  camState={camHealthState}
+                  label={
+                    recordingStream && liveVideo
+                      ? "Consented camera + recording active across all questions"
+                      : camHealthState === "permission_revoked"
+                        ? "Camera permission revoked"
+                        : camHealthState === "disconnected"
+                          ? "Camera disconnected"
+                          : camStream
+                            ? "Your camera preview — not recorded"
+                            : "Camera preview is off"
+                  }
+                />
+                <div className="mt-3 space-y-2 px-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className={cn("rounded-md border px-2 py-0.5 font-medium", liveVideo ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-amber-400/30 bg-amber-400/10 text-amber-700 dark:text-amber-200")}>
+                      Cam: {liveVideo ? "Connected" : camHealthState === "permission_revoked" ? "Permission revoked" : camHealthState === "disconnected" ? "Disconnected" : "Off"}
+                    </span>
+                    <span className={cn("rounded-md border px-2 py-0.5 font-medium", liveAudio ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300" : "border-subtle bg-overlay/[0.04] text-fg-secondary")}>
+                      Mic: {liveAudio ? "Live" : "Standby"}
+                    </span>
+                    {recordingSnapshot && recordingSnapshot.state !== "NOT_REQUESTED" && (
+                      <span className={cn("rounded-md border px-2 py-0.5 font-medium", recActive ? "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300" : "border-subtle bg-overlay/[0.04] text-fg-secondary")}>
+                        {recActive
+                          ? `REC Seg #${recordingSnapshot.segmentIndex ?? 1} · ${recordingSnapshot.chunkCount ?? 0} chunks`
+                          : recordingSnapshot.state.replaceAll("_", " ")}
+                      </span>
+                    )}
+                  </div>
+                  {camHealthState === "permission_revoked" && (
+                    <p role="status" className="text-[11px] text-amber-700 dark:text-amber-200">
+                      Camera access was revoked in browser permissions. Re-enable camera access in site settings to restore preview.
+                    </p>
+                  )}
+                  {camHealthState === "disconnected" && !liveVideo && (
+                    <p role="status" className="text-[11px] text-amber-700 dark:text-amber-200">
+                      Camera stream disconnected. Check your webcam or reconnect capture below; confirmed answers remain saved.
+                    </p>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-fg-muted">
+                      {recordingStream && liveVideo
+                        ? recordingSnapshot?.lastUploadedAt
+                          ? `Last upload ${new Date(recordingSnapshot.lastUploadedAt).toLocaleTimeString()}`
+                          : "Devices monitored continuously."
+                        : camStream
+                          ? "Preview only — not recorded."
+                          : "Enable camera preview or reconnect devices."}
+                    </p>
+                    {!recordingStream ? (
+                      <Button size="sm" variant="secondary" onClick={() => void toggleCamera()}>
+                        {camStream ? <><CameraOff />Hide</> : <><Camera />Show camera</>}
+                      </Button>
+                    ) : (
+                      (!liveVideo || recordingSnapshot?.interrupted || recordingSnapshot?.state === "FAILED") &&
+                      onReviewRecording && (
+                        <Button size="sm" variant="secondary" onClick={onReviewRecording}>
+                          <RefreshCw className="size-3.5" />
+                          Reconnect recording
+                        </Button>
+                      )
+                    )}
+                  </div>
+                </div>
+              </>
+            );
+          })()}
         </div>
 
         {!practice && (
@@ -522,18 +708,6 @@ export function VoiceInterview({ variant, questions, startIndex = 0, candidateNa
     </div>
   );
 
-  const settingsDrawer = (
-    <Drawer open={settingsOpen} onOpenChange={setSettingsOpen} title="Audio Settings" description="Voice, microphone, and speech recognition">
-      <div className="p-5">
-        <AudioSettingsPanel voices={tts.voices} voice={tts.voice} testDisabled={saving || !["idle", "awaiting_candidate", "answer_review", "error"].includes(m.status)} settingsLocked={saving || ["microphone_initializing", "listening", "transcribing"].includes(m.status)} onTestVoice={(text) => {
-          if (savingRef.current || !["idle", "awaiting_candidate", "answer_review", "error"].includes(stateRef.current.status)) return;
-          sampleRef.current = true; setSamplePlaying(true);
-          void tts.speak(text).finally(() => { sampleRef.current = false; if (mounted.current) setSamplePlaying(false); });
-        }} devices={mic.devices} support={mic.support} applied={mic.applied} micActive={mic.status === "active"} onSelectDevice={(id) => void mic.selectDevice(id)} />
-      </div>
-    </Drawer>
-  );
-
   const announce = <div className="sr-only" role="status" aria-live="polite">{m.status === "ai_speaking" && q ? `Question ${m.index + 1} of ${total}. ${q.text}` : STATE_LABEL[m.status]}</div>;
 
   if (variant === "embedded") {
@@ -542,10 +716,8 @@ export function VoiceInterview({ variant, questions, startIndex = 0, candidateNa
         {announce}
         <div className="mb-4 flex flex-wrap items-center justify-end gap-2">
           <Button variant="ghost" size="sm" onClick={() => setAudio({ muted: !muted })}>{muted ? <VolumeX /> : <Volume2 />}{muted ? "Unmute" : "Mute"} interviewer</Button>
-          <Button variant="secondary" size="sm" onClick={() => setSettingsOpen(true)}><Settings2 />Audio settings</Button>
         </div>
         {workspace}
-        {settingsDrawer}
       </div>
     );
   }
@@ -563,6 +735,12 @@ export function VoiceInterview({ variant, questions, startIndex = 0, candidateNa
           <div className="hidden lg:block"><InterviewProgress total={total} current={m.index} completed={completed} /></div>
           <div className="flex items-center gap-1 sm:gap-2">
             <span className={cn("hidden items-center gap-1.5 text-xs sm:flex", online ? "text-fg-muted" : "text-danger")}>{online ? <Wifi className="size-3.5 text-success" aria-hidden /> : <WifiOff className="size-3.5" aria-hidden />}{online ? "Online" : "Offline"}</span>
+            {fullscreen?.supported && (
+              <Button variant="ghost" size="sm" onClick={() => void fullscreen.toggle()} aria-label={fullscreen.active ? "Exit fullscreen" : "Enter fullscreen"}>
+                {fullscreen.active ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+                <span className="hidden sm:inline">{fullscreen.active ? "Exit FS" : "Fullscreen"}</span>
+              </Button>
+            )}
             <ThemeToggle size="icon-sm" className="size-9" />
             {onHelp && <Button variant="ghost" size="sm" onClick={onHelp}><HelpCircle /><span className="hidden sm:inline">Help</span></Button>}
           </div>
@@ -573,7 +751,18 @@ export function VoiceInterview({ variant, questions, startIndex = 0, candidateNa
         </div>
       </header>
 
-      <main className="relative z-10 mx-auto w-full max-w-[1400px] flex-1 px-4 py-5 pb-28 sm:px-6 lg:py-8">{workspace}</main>
+      <main className="relative z-10 mx-auto w-full max-w-[1400px] flex-1 px-4 py-5 pb-28 sm:px-6 lg:py-8">
+        {fullscreen?.exitedUnexpectedly && (
+          <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/40 bg-amber-400/[0.08] px-4 py-3 text-sm text-amber-900 dark:text-amber-100">
+            <span>Fullscreen mode was exited. Returning to fullscreen is optional — your answers and recording continue safely.</span>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" onClick={() => void fullscreen.enter()}>Return to Fullscreen</Button>
+              <Button size="sm" variant="secondary" onClick={fullscreen.dismissExitNotice}>Continue in Normal View</Button>
+            </div>
+          </div>
+        )}
+        {workspace}
+      </main>
 
       {/* Control bar */}
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-subtle bg-ink-950/90 backdrop-blur-xl">
@@ -581,9 +770,6 @@ export function VoiceInterview({ variant, questions, startIndex = 0, candidateNa
           <div className="flex items-center gap-1.5 sm:gap-2">
             <Tooltip content={muted ? "Unmute the interviewer" : "Mute the interviewer (questions stay on screen)"}>
               <Button variant="secondary" size="icon" onClick={() => { setAudio({ muted: !muted }); if (!muted) tts.cancel(); }} aria-label={muted ? "Unmute interviewer" : "Mute interviewer"} aria-pressed={muted}>{muted ? <VolumeX /> : <Volume2 />}</Button>
-            </Tooltip>
-            <Tooltip content="Audio settings">
-              <Button variant="secondary" size="icon" onClick={() => setSettingsOpen(true)} aria-label="Audio settings"><Settings2 /></Button>
             </Tooltip>
             <span className="ml-1 hidden items-center gap-2 text-xs text-fg-muted md:flex">
               <span className={cn("size-2 rounded-full", m.status === "listening" ? "bg-brand" : "bg-slate-400")} aria-hidden />
@@ -611,7 +797,6 @@ export function VoiceInterview({ variant, questions, startIndex = 0, candidateNa
           </div>
         </div>
       </div>
-      {settingsDrawer}
     </div>
   );
 }

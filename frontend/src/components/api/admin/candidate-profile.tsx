@@ -1,22 +1,29 @@
 "use client";
-/** API mode: one application (= candidate recruitment record) from PostgreSQL, with timeline, remarks and actions. */
+/** API mode: one application (= candidate recruitment record) from PostgreSQL, with assignment, interview/recording links, and portal account actions. */
 import Link from "@/components/navigation/link";
 import { useState } from "react";
 import { useAuth } from "@/lib/auth/auth-provider";
 import { useParams, useSearchParams } from "next/navigation";
 import { useRouter } from "@/components/navigation/provider";
-import { Clock, History, Mail, MapPin, MessageSquarePlus, NotebookPen, Phone, RefreshCw, Sparkles, UserRound, Video } from "lucide-react";
+import { Ban, CheckCircle2, Clock, Film, History, Mail, MapPin, MessageSquarePlus, NotebookPen, Phone, RefreshCw, Send, Sparkles, Trash2, UserRound, Video } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge, CandidateAvatar, CardHeader, Field, GlassCard, SkeletonPage } from "@/components/ui/primitives";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/overlays";
+import { ConfirmationDialog, Select, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/overlays";
 import { EmptyState } from "@/components/ui/states";
 import { Timeline } from "@/components/admin/widgets";
-import { ApiErrorPanel } from "@/components/api/query-state";
+import { ApiErrorPanel, errorText } from "@/components/api/query-state";
 import { ApiInterviewBadge, ApiRecruitmentBadge, ApiRemarkDialog, ApiReviewBadge, ApiStatusDialog, recruitmentLabel } from "./common";
-import { useApplication, useAssessments, useInviteInterview, useTimeline } from "@/lib/data/queries";
-import { toast } from "sonner";
-import { errorText } from "@/components/api/query-state";
-import { Send } from "lucide-react";
+import { UserDeletionDialog } from "./user-deletion-dialog";
+import {
+  useApplication,
+  useAssessments,
+  useAssignApplication,
+  useInviteInterview,
+  useSetCandidateAccountStatus,
+  useStaffAssignees,
+  useTimeline,
+} from "@/lib/data/queries";
 import { ASSESSMENT_STATUS, TRACK_LABEL } from "@/lib/api/labels";
 import type { TimelineEvent } from "@/lib/api/types";
 import type { RecruitmentEvent } from "@/types";
@@ -60,13 +67,22 @@ export function ApiCandidateProfile() {
   const { profile } = useAuth();
   const canChangeStage = !!profile?.permissions.includes("applications:update_status");
   const canWriteNotes = !!profile?.permissions.includes("hr_remarks:write");
+  const canManageAccount = !!profile?.permissions.includes("candidates:write") || !!profile?.permissions.includes("users:manage");
+  const isManager = !!profile?.roles.some((r) => r === "SUPER_ADMIN" || r === "HR_MANAGER");
+
   const app = useApplication(id);
   const timeline = useTimeline(id);
+  const assignees = useStaffAssignees(canChangeStage && isManager);
+  const assignMutation = useAssignApplication(id);
+  const statusMutation = useSetCandidateAccountStatus(id);
+
   const latest = app.data?.interviews[0];
   const assessments = useAssessments(latest && latest.status === "SUBMITTED" ? latest.id : undefined);
   const [tab, setTab] = useState(["overview", "interview", "assessment", "history", "notes"].includes(params.get("tab") ?? "") ? params.get("tab")! : "overview");
   const [statusOpen, setStatusOpen] = useState(false);
   const [remarkOpen, setRemarkOpen] = useState(false);
+  const [toggleAccountConfirm, setToggleAccountConfirm] = useState<"ACTIVE" | "DISABLED" | null>(null);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const invite = useInviteInterview(id);
 
   if (app.isPending) return <SkeletonPage />;
@@ -78,6 +94,8 @@ export function ApiCandidateProfile() {
   const remarks = timeline.data?.remarks ?? [];
   const details = Object.entries(a.details ?? {});
   const availability = Object.entries(a.availability ?? {});
+  const playableSegments = latest?.recordings?.filter((r) => ["UPLOADED", "INTERRUPTED_RECOVERED"].includes(r.status)) ?? [];
+  const hasRecoveredSegment = playableSegments.some((r) => r.status === "INTERRUPTED_RECOVERED");
 
   return (
     <div>
@@ -91,6 +109,7 @@ export function ApiCandidateProfile() {
                 <h1 className="break-words text-2xl font-bold sm:text-[28px]">{c.fullName}</h1>
                 <ApiRecruitmentBadge status={a.status} />
                 {c.isSample && <Badge tone="neutral" dot={false}>Sample record</Badge>}
+                {c.deletedAt && <Badge tone="danger" dot={false}>Account anonymized</Badge>}
               </div>
               <p className="mt-1.5 text-sm text-fg-secondary">{a.jobRole.title} · {TRACK_LABEL[a.jobRole.track]}</p>
               <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-1.5 text-[13px] text-fg-muted">
@@ -102,7 +121,7 @@ export function ApiCandidateProfile() {
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            {(a.status === "APPLICATION_RECEIVED" || a.status === "AI_INTERVIEW_PENDING") && (!latest || ["EXPIRED", "CANCELLED"].includes(latest.status)) ? (
+            {(a.status === "APPLICATION_RECEIVED" || a.status === "AI_INTERVIEW_PENDING") && (!latest || ["EXPIRED", "CANCELLED"].includes(latest.status)) && (
               <Button
                 variant="secondary"
                 loading={invite.isPending}
@@ -110,8 +129,11 @@ export function ApiCandidateProfile() {
               >
                 {!invite.isPending && <Send />}Issue AI Interview
               </Button>
-            ) : (
-              <Button variant="secondary" disabled={!latest || latest.status === "PENDING"} onClick={() => latest && router.push(`/admin/interviews/${latest.id}`)}><Video />View Interview</Button>
+            )}
+            {latest && (
+              <Button variant="secondary" onClick={() => router.push(`/admin/interviews/${latest.id}`)}>
+                <Video />View Interview
+              </Button>
             )}
             {canChangeStage && <Button onClick={() => setStatusOpen(true)} disabled={a.allowedTransitions.length === 0}><RefreshCw />Update Status</Button>}
           </div>
@@ -132,43 +154,135 @@ export function ApiCandidateProfile() {
             <GlassCard className="p-6 lg:col-span-2">
               <CardHeader title="Summary" />
               <dl className="mt-5 grid gap-5 sm:grid-cols-2">
-                <Field label="Full name" value={c.fullName} /><Field label="Email" value={c.email || "Not provided"} /><Field label="Applied role" value={a.jobRole.title} /><Field label="Application date" value={formatDate(a.submittedAt)} /><Field label="Recruitment stage" value={<ApiRecruitmentBadge status={a.status} />} />
+                <Field label="Full name" value={c.fullName} />
+                <Field label="Email" value={c.email || "Not provided"} />
+                <Field label="Applied role" value={a.jobRole.title} />
+                <Field label="Application date" value={formatDate(a.submittedAt)} />
+                <Field label="Recruitment stage" value={<ApiRecruitmentBadge status={a.status} />} />
                 <Field label="Stage since" value={`${formatDateTime(a.statusChangedAt)} (${timeAgo(a.statusChangedAt)})`} />
                 <Field label="Interview track" value={TRACK_LABEL[a.jobRole.track]} />
-                <Field label="Assigned recruiter" value={a.assignedRecruiter?.displayName ?? "—"} />
+                <div>
+                  <dt className="text-xs font-medium text-fg-muted">Assigned recruiter</dt>
+                  <dd className="mt-1.5">
+                    {canChangeStage && isManager ? (
+                      <Select
+                        label="Assign recruiter"
+                        value={a.assignedRecruiter?.id ?? "unassigned"}
+                        onValueChange={(val) => {
+                          assignMutation.mutate(
+                            { recruiterId: val === "unassigned" ? null : val },
+                            {
+                              onSuccess: () => toast.success("Assigned recruiter updated."),
+                              onError: (err) => toast.error("Failed to assign recruiter.", { description: errorText(err) }),
+                            },
+                          );
+                        }}
+                        options={[
+                          { value: "unassigned", label: "Unassigned" },
+                          ...(assignees.data ?? []).map((u) => ({ value: u.id, label: u.displayName ?? u.email ?? u.id })),
+                        ]}
+                      />
+                    ) : (
+                      <span className="text-sm text-fg">{a.assignedRecruiter?.displayName ?? a.assignedRecruiter?.email ?? "Unassigned"}</span>
+                    )}
+                  </dd>
+                </div>
                 <Field label="Application source" value={humanKey(a.source.toLowerCase())} />
                 <Field label="AI interview" value={latest ? <ApiInterviewBadge status={latest.status} /> : "Not invited"} />
+                <Field
+                  label="Portal account"
+                  value={
+                    c.user ? (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={c.user.status === "ACTIVE" ? "success" : c.user.status === "INVITED" ? "warning" : "neutral"} dot={false}>
+                          {c.user.status}
+                        </Badge>
+                        {c.user.lastLoginAt && <span className="text-xs text-fg-muted">Last login {timeAgo(c.user.lastLoginAt)}</span>}
+                      </div>
+                    ) : (
+                      "Profile only (no login)"
+                    )
+                  }
+                />
               </dl>
+
+              {c.userId && c.user && !c.user.deletedAt && canManageAccount && (
+                <div className="mt-6 flex flex-wrap items-center gap-2 border-t border-subtle pt-4">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={statusMutation.isPending}
+                    onClick={() => setToggleAccountConfirm(c.user?.status === "DISABLED" ? "ACTIVE" : "DISABLED")}
+                  >
+                    {c.user.status === "DISABLED" ? <CheckCircle2 className="size-4" /> : <Ban className="size-4" />}
+                    {c.user.status === "DISABLED" ? "Activate Portal Access" : "Deactivate Portal Access"}
+                  </Button>
+                  <Button variant="danger" size="sm" onClick={() => setDeleteDialogOpen(true)}>
+                    <Trash2 className="size-4" />
+                    Delete / Remove Account
+                  </Button>
+                </div>
+              )}
             </GlassCard>
             <GlassCard className="p-6">
               <CardHeader title="Latest activity" />
               {timeline.isError ? <ApiErrorPanel compact error={timeline.error} onRetry={() => void timeline.refetch()} className="mt-4" /> : <Timeline className="mt-5" events={toTimeline((timeline.data?.events ?? []).slice(-4))} />}
             </GlassCard>
           </div>
-        <details className="mt-5 rounded-xl border border-subtle p-4"><summary className="cursor-pointer text-sm font-medium">Additional application details</summary>
-          <GlassCard className="p-6">
-            <CardHeader title="Application answers" description="As submitted by the candidate." />
-            {details.length + availability.length === 0 ? (
-              <p className="mt-5 text-sm text-fg-muted">No additional application details were provided.</p>
-            ) : (
-              <dl className="mt-5 grid gap-5 sm:grid-cols-2">
-                {[...details, ...availability].map(([k, v]) => <Field key={k} label={humanKey(k)} value={show(v)} />)}
-              </dl>
-            )}
-          </GlassCard>
-        </details>
-
+          <details className="mt-5 rounded-xl border border-subtle p-4"><summary className="cursor-pointer text-sm font-medium">Additional application details</summary>
+            <GlassCard className="p-6">
+              <CardHeader title="Application answers" description="As submitted by the candidate." />
+              {details.length + availability.length === 0 ? (
+                <p className="mt-5 text-sm text-fg-muted">No additional application details were provided.</p>
+              ) : (
+                <dl className="mt-5 grid gap-5 sm:grid-cols-2">
+                  {[...details, ...availability].map(([k, v]) => <Field key={k} label={humanKey(k)} value={show(v)} />)}
+                </dl>
+              )}
+            </GlassCard>
+          </details>
         </TabsContent>
 
         <TabsContent value="interview" className="mt-6">
           <GlassCard className="p-6">
-            <CardHeader title="AI interview" action={latest && latest.status !== "PENDING" ? <Button size="sm" variant="secondary" asChild><Link href={`/admin/interviews/${latest.id}`}><Video />Open review</Link></Button> : undefined} />
+            <CardHeader
+              title="AI interview"
+              action={
+                latest ? (
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="secondary" asChild>
+                      <Link href={`/admin/interviews/${latest.id}`}><Video />Open review</Link>
+                    </Button>
+                    {playableSegments.length > 0 && (
+                      <Button size="sm" variant="secondary" asChild>
+                        <Link href={`/admin/interviews/${latest.id}?tab=recording`}><Film />Watch Recording ({playableSegments.length})</Link>
+                      </Button>
+                    )}
+                  </div>
+                ) : undefined
+              }
+            />
             {!latest ? (
               <p className="mt-5 text-sm text-fg-muted">No AI interview has been issued for this application.</p>
             ) : (
               <dl className="mt-5 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
                 <Field label="Status" value={<ApiInterviewBadge status={latest.status} />} />
                 <Field label="Review" value={review ? <ApiReviewBadge status={review.status} /> : "—"} />
+                <Field label="Answers" value={latest._count ? `${latest._count.answers} / ${latest._count.questions}` : "—"} />
+                <Field
+                  label="Video recordings"
+                  value={
+                    playableSegments.length > 0 ? (
+                      <Badge tone={hasRecoveredSegment ? "warning" : "cyan"} dot={false}>
+                        {playableSegments.length} playable{hasRecoveredSegment ? " (recovered)" : ""}
+                      </Badge>
+                    ) : latest.recordings && latest.recordings.length > 0 ? (
+                      <Badge tone="neutral" dot={false}>{latest.recordings[0].status.replaceAll("_", " ")}</Badge>
+                    ) : (
+                      "None captured"
+                    )
+                  }
+                />
                 <Field label="Invited" value={formatDateTime(latest.invitedAt)} />
                 <Field label="Started" value={formatDateTime(latest.startedAt ?? undefined)} />
                 <Field label="Submitted" value={formatDateTime(latest.submittedAt ?? undefined)} />
@@ -223,6 +337,34 @@ export function ApiCandidateProfile() {
 
       <ApiStatusDialog applicationId={a.id} name={c.fullName} current={a.status} allowed={a.allowedTransitions} open={statusOpen} onOpenChange={setStatusOpen} />
       <ApiRemarkDialog applicationId={a.id} open={remarkOpen} onOpenChange={setRemarkOpen} />
+      <ConfirmationDialog
+        open={!!toggleAccountConfirm}
+        onOpenChange={(o) => !o && setToggleAccountConfirm(null)}
+        tone={toggleAccountConfirm === "DISABLED" ? "danger" : "default"}
+        title={toggleAccountConfirm === "DISABLED" ? "Deactivate candidate portal access?" : "Activate candidate portal access?"}
+        description={
+          toggleAccountConfirm === "DISABLED"
+            ? `${c.fullName} will be signed out and blocked from logging in across Firebase Authentication until reactivated.`
+            : `${c.fullName} will regain Candidate Portal sign-in access.`
+        }
+        confirmLabel={toggleAccountConfirm === "DISABLED" ? "Deactivate Account" : "Activate Account"}
+        onConfirm={() => {
+          if (!toggleAccountConfirm) return;
+          statusMutation.mutate(
+            { candidateId: c.id, status: toggleAccountConfirm },
+            {
+              onSuccess: () => toast.success(`Candidate portal ${toggleAccountConfirm === "DISABLED" ? "deactivated" : "activated"}.`),
+              onError: (err) => toast.error("Couldn't update account status.", { description: errorText(err) }),
+            },
+          );
+        }}
+      />
+      <UserDeletionDialog
+        userId={c.userId ?? null}
+        open={deleteDialogOpen}
+        onOpenChange={setDeleteDialogOpen}
+        onCompleted={() => void app.refetch()}
+      />
     </div>
   );
 }

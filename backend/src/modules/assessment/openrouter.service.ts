@@ -52,14 +52,24 @@ export class OpenRouterService {
       const response = await fetch(`${this.config.get("OPENROUTER_BASE_URL", { infer: true })}/chat/completions`, {
         method: "POST", redirect: "error", signal: AbortSignal.timeout(timeout),
         headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "HTTP-Referer": this.config.get("OPENROUTER_SITE_URL", { infer: true }), "X-Title": this.config.get("OPENROUTER_APP_NAME", { infer: true }), "X-Request-ID": usage.id },
-        body: JSON.stringify({ model, provider: { require_parameters: true, allow_fallbacks: false }, messages: [{ role: "system", content: args.system }, { role: "user", content: JSON.stringify(args.input) }], temperature: 0.2, max_tokens: 4000, response_format: { type: "json_schema", json_schema: { name: "interviewos", strict: true, schema: args.schema } } }),
+        body: JSON.stringify({
+          model,
+          provider: { require_parameters: true, allow_fallbacks: false },
+          messages: [{ role: "system", content: args.system }, { role: "user", content: JSON.stringify(args.input) }],
+          temperature: 0.2,
+          max_tokens: 8000,
+          reasoning: { effort: "low" },
+          response_format: { type: "json_schema", json_schema: { name: "interviewos", strict: true, schema: args.schema } },
+        }),
       });
       httpStatus = response.status;
       if (!response.ok) throw new ProviderFailure(response.status === 429 ? "RATE_LIMITED" : response.status === 401 || response.status === 403 ? "PROVIDER_AUTH_FAILED" : response.status >= 500 ? "PROVIDER_UNAVAILABLE" : "PROVIDER_REQUEST_REJECTED", response.status === 429 || response.status >= 500 ? retryTime(response.headers.get("retry-after"), args.attempt ?? 0) : undefined);
-      const body = await response.json() as { choices?: { finish_reason?: string; message?: { content?: string } }[]; error?: unknown };
+      const body = await response.json() as { choices?: { finish_reason?: string; message?: { content?: string | null } }[]; error?: unknown };
       telemetry = usageTelemetry(body);
-      if (body.error || body.choices?.[0]?.finish_reason !== "stop" || !body.choices[0].message?.content) throw new ProviderFailure("INVALID_OUTPUT");
-      const content: unknown = JSON.parse(body.choices[0].message.content);
+      const rawContent = body.choices?.[0]?.message?.content;
+      if (body.error || body.choices?.[0]?.finish_reason !== "stop" || !rawContent) throw new ProviderFailure("INVALID_OUTPUT");
+      const trimmed = rawContent.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+      const content: unknown = JSON.parse(trimmed);
       args.validate(content);
       await this.db.lLMRequestUsage.update({ where: { id: usage.id }, data: { status: "SUCCEEDED", httpStatus, ...telemetry, latencyMs: Date.now() - started, finishedAt: new Date() } });
       return content;

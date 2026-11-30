@@ -1,38 +1,36 @@
 import {
+  Body,
   CanActivate,
   Controller,
   ExecutionContext,
   Get,
-  HttpCode,
   Injectable,
   Post,
+  Put,
   Res,
-  UploadedFile,
   UseGuards,
-  UseInterceptors,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { FileInterceptor } from "@nestjs/platform-express";
 import { ApiTags } from "@nestjs/swagger";
-import { Throttle } from "@nestjs/throttler";
 import type { Response } from "express";
 import { PERMISSIONS } from "../../common/constants/permissions";
 import { RequirePermissions } from "../../common/decorators";
 import { forbidden } from "../../common/errors";
+import { Ctx, type RequestContext } from "../../common/http";
 import type { EnvironmentVariables } from "../../config/env.validation";
 import type { AdminRequest } from "../auth/admin-auth.service";
-import { ModelLabService } from "./model-lab.service";
-import type { UploadedImageFile } from "./model-lab.types";
+import { UpdateVoiceSettingsDto } from "./voice-settings.dto";
+import { VoiceSettingsService } from "./voice-settings.service";
 
 @Injectable()
-export class SuperAdminModelLabGuard implements CanActivate {
+export class SuperAdminVoiceSettingsGuard implements CanActivate {
   constructor(private readonly config: ConfigService<EnvironmentVariables, true>) {}
 
   canActivate(ctx: ExecutionContext): boolean {
     const req = ctx.switchToHttp().getRequest<AdminRequest>();
     const user = req.user;
     if (!user || !user.providers.includes("admin-password") || !user.roles.includes("SUPER_ADMIN")) {
-      throw forbidden("Model Lab access is restricted to authorized Super Administrators.");
+      throw forbidden("Global voice and speech settings are restricted to authorized Super Administrators.");
     }
     if (req.headers["x-admin-request"] !== "1") {
       throw forbidden("The administrator request header could not be verified.");
@@ -52,41 +50,46 @@ export class SuperAdminModelLabGuard implements CanActivate {
   }
 }
 
-@ApiTags("admin-model-lab")
-@Controller("admin/model-lab")
+/** Read-only active voice defaults for authenticated candidate & staff interview sessions. */
+@ApiTags("voice-settings")
+@Controller("voice-settings")
+export class CandidateVoiceSettingsController {
+  constructor(private readonly service: VoiceSettingsService) {}
+
+  @Get()
+  getActive(@Res({ passthrough: true }) res: Response) {
+    res.setHeader("Cache-Control", "no-store");
+    return this.service.getActiveConfig();
+  }
+}
+
+/** Super Admin management endpoints for global AI Voice, Deepgram STT, and Microphone processing defaults. */
+@ApiTags("admin-voice-settings")
+@Controller("admin/voice-settings")
 @RequirePermissions(PERMISSIONS.USERS_MANAGE)
-@UseGuards(SuperAdminModelLabGuard)
-export class ModelLabController {
-  constructor(private readonly service: ModelLabService) {}
+@UseGuards(SuperAdminVoiceSettingsGuard)
+export class AdminVoiceSettingsController {
+  constructor(private readonly service: VoiceSettingsService) {}
 
-  @Get("health")
-  health(@Res({ passthrough: true }) res: Response) {
+  @Get()
+  getConfig(@Res({ passthrough: true }) res: Response) {
     res.setHeader("Cache-Control", "no-store");
-    return this.service.getHealth();
+    return this.service.getActiveConfig();
   }
 
-  @Get("model-info")
-  modelInfo(@Res({ passthrough: true }) res: Response) {
+  @Put()
+  updateConfig(
+    @Body() dto: UpdateVoiceSettingsDto,
+    @Ctx() ctx: RequestContext,
+    @Res({ passthrough: true }) res: Response,
+  ) {
     res.setHeader("Cache-Control", "no-store");
-    return this.service.getModelInfo();
+    return this.service.updateConfig(dto, ctx);
   }
 
-  @Get("metrics")
-  metrics(@Res({ passthrough: true }) res: Response) {
+  @Post("reset")
+  resetConfig(@Ctx() ctx: RequestContext, @Res({ passthrough: true }) res: Response) {
     res.setHeader("Cache-Control", "no-store");
-    return this.service.getMetrics();
-  }
-
-  @Post("infer/frame")
-  @HttpCode(200)
-  @Throttle({ default: { limit: 180, ttl: 60_000 } })
-  @UseInterceptors(
-    FileInterceptor("file", {
-      limits: { fileSize: 20_000_000, files: 1 },
-    }),
-  )
-  inferFrame(@UploadedFile() file: UploadedImageFile | undefined, @Res({ passthrough: true }) res: Response) {
-    res.setHeader("Cache-Control", "no-store");
-    return this.service.inferFrame(file);
+    return this.service.resetConfig(ctx);
   }
 }

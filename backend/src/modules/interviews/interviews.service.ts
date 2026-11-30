@@ -11,7 +11,7 @@ import { pageArgs, pageMeta } from "../../common/pagination";
 import type { EnvironmentVariables } from "../../config/env.validation";
 import { AuditService } from "../audit/audit.module";
 import { NotificationsService } from "../notifications/notifications.module";
-import type { InterviewListQueryDto, SaveAnswerDto } from "./interviews.dto";
+import type { InterviewListQueryDto, RecordConsentDto, SaveAnswerDto, WithdrawConsentDto } from "./interviews.dto";
 import { answerTranscripts, transcriptVersions } from "./answer-transcripts";
 import { assignInitial } from "./initial-assignment";
 
@@ -28,6 +28,7 @@ const sessionInclude = {
   jobRole: { select: { id: true, code: true, title: true, track: true } },
   questionSetVersion: { select: { id: true, versionCode: true, version: true } },
   candidate: { select: { id: true, fullName: true, category: true } },
+  consents: { orderBy: { consentedAt: "desc" as const }, take: 1 },
 } satisfies Prisma.InterviewSessionInclude;
 type SessionFull = Prisma.InterviewSessionGetPayload<{ include: typeof sessionInclude }>;
 
@@ -42,7 +43,7 @@ export class InterviewsService {
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
     private readonly scope: AccessScope,
-  ) {}
+  ) { }
 
   // ─────────────────────────── HR: invite ───────────────────────────
 
@@ -50,9 +51,13 @@ export class InterviewsService {
   async invite(applicationId: string, ctx: RequestContext) {
     const app = await this.prisma.application.findFirst({
       where: { id: applicationId, ...this.scope.applicationWhere(ctx.user) },
-      include: { jobRole: { include: { defaultQuestionSet: { include: { activeVersion: { include: { questions: { where: { isActive: true }, orderBy: { position: "asc" } } } } } } } } },
+      include: {
+        candidate: { select: { deletedAt: true } },
+        jobRole: { include: { defaultQuestionSet: { include: { activeVersion: { include: { questions: { where: { isActive: true }, orderBy: { position: "asc" } } } } } } } },
+      },
     });
     if (!app) throw notFound("Application");
+    if (app.candidate.deletedAt) throw conflict("CONFLICT", "Archived candidate records cannot be invited to interviews.");
     const version = app.jobRole.defaultQuestionSet?.activeVersion;
     if (!version || version.status !== "PUBLISHED" || !version.questions.length) {
       throw unprocessable("QUESTION_SET_NOT_PUBLISHED", "This job role has no published question set.");
@@ -96,13 +101,27 @@ export class InterviewsService {
   // ─────────────────────────── Reads ───────────────────────────
 
   async list(q: InterviewListQueryDto, user: AuthUser) {
+    if (q.archived && !user.roles.some((r) => r === "SUPER_ADMIN" || r === "HR_MANAGER")) {
+      throw forbidden("Archived candidate records require HR Manager or Super Admin access.");
+    }
+    const search = q.search?.trim();
+    const uuidMatch = search && /^[0-9a-f-]{36}$/i.test(search) ? search : undefined;
     const where: Prisma.InterviewSessionWhereInput = {
       status: q.status,
       jobRoleId: q.jobRoleId,
       applicationId: q.applicationId,
       application: this.scope.applicationWhere(user),
+      candidate: { deletedAt: q.archived ? { not: null } : null },
       ...(q.reviewStatus ? { review: { status: q.reviewStatus } } : q.reviewOpen ? { review: { status: { in: ["PENDING_REVIEW", "IN_REVIEW", "FURTHER_REVIEW_REQUIRED"] } } } : {}),
-      ...(q.search ? { candidate: { fullName: { contains: q.search, mode: "insensitive" } } } : {}),
+      ...(search
+        ? {
+          OR: [
+            ...(uuidMatch ? [{ id: uuidMatch }] : []),
+            { candidate: { fullName: { contains: search, mode: "insensitive" } } },
+            { candidate: { email: { contains: search, mode: "insensitive" } } },
+          ],
+        }
+        : {}),
       ...(q.from || q.to ? { createdAt: { gte: q.from ? new Date(q.from) : undefined, lte: q.to ? new Date(q.to) : undefined } } : {}),
     };
     const [rows, total] = await this.prisma.$transaction([
@@ -112,18 +131,24 @@ export class InterviewsService {
         ...pageArgs(q),
         select: {
           id: true, status: true, invitedAt: true, startedAt: true, completedAt: true, submittedAt: true, expiresAt: true, isSample: true,
-          candidate: { select: { id: true, fullName: true, email: true, isSample: true } },
-          application: { select: { id: true, status: true } },
+          candidate: { select: { id: true, fullName: true, email: true, category: true, isSample: true, deletedAt: true } },
+          application: { select: { id: true, status: true, assignedRecruiterId: true } },
           jobRole: { select: { id: true, title: true, track: true } },
           questionSetVersion: { select: { versionCode: true } },
           review: { select: { id: true, status: true, reviewedAt: true } },
           assessments: { select: { id: true, status: true }, orderBy: { version: "desc" }, take: 1 },
-          _count: { select: { answers: true, questions: true } },
+          recordings: { where: { deletedAt: null }, orderBy: { segmentIndex: "asc" }, select: { id: true, status: true, segmentIndex: true, durationMs: true, sizeBytes: true } },
+          _count: { select: { answers: true, questions: true, recordings: true } },
         },
       }),
       this.prisma.interviewSession.count({ where }),
     ]);
-    return { rows, meta: pageMeta(q, total) };
+    const sanitized = rows.map((r) =>
+      r.candidate.deletedAt
+        ? { ...r, candidate: { ...r.candidate, fullName: "Deleted Candidate (Archived)", email: null } }
+        : r,
+    );
+    return { rows: sanitized, meta: pageMeta(q, total) };
   }
 
   listMine(user: AuthUser) {
@@ -164,12 +189,118 @@ export class InterviewsService {
             : null,
         };
       }),
-      ...(staff ? { review: await this.prisma.hrReview.findUnique({ where: { interviewSessionId: id } }) } : {}),
+      ...(staff
+        ? {
+          review: await this.prisma.hrReview.findUnique({ where: { interviewSessionId: id } }),
+          recordingCount: await this.prisma.interviewRecording.count({ where: { sessionId: id, deletedAt: null } }),
+          playableRecordingCount: await this.prisma.interviewRecording.count({
+            where: { sessionId: id, deletedAt: null, status: { in: ["UPLOADED", "INTERRUPTED_RECOVERED"] } },
+          }),
+        }
+        : {}),
     };
   }
 
   async progress(id: string, user: AuthUser) {
     return this.progressOf(await this.load(id, user));
+  }
+
+  async getConsent(id: string, user: AuthUser) {
+    const s = await this.load(id, user);
+    return s.consents?.[0] ?? null;
+  }
+
+  async recordConsent(id: string, dto: RecordConsentDto, ctx: RequestContext) {
+    if (!dto.interviewConsent) {
+      throw unprocessable("VALIDATION_FAILED", "Interview processing consent is required to proceed with an AI interview.");
+    }
+    const saved = await this.prisma.$transaction(async (tx) => {
+      const s = await this.lockOwned(tx, id, ctx.user);
+      if (await this.expireIfDue(tx, s)) throw new AppError("INTERVIEW_EXPIRED", "The completion window for this interview has closed.", HttpStatus.GONE);
+      if (!OPEN.includes(s.status)) {
+        throw conflict("INTERVIEW_NOT_ACTIVE", "Consent cannot be updated after the interview is completed or closed.");
+      }
+      const consent = await tx.interviewConsent.create({
+        data: {
+          sessionId: id,
+          candidateId: ctx.user.candidateId!,
+          consentVersion: dto.consentVersion,
+          policyReference: dto.policyReference,
+          cameraGranted: dto.cameraConsent,
+          microphoneGranted: dto.microphoneConsent,
+          screenGranted: dto.screenConsent,
+          monitoringGranted: dto.monitoringConsent ?? false,
+        },
+      });
+      await this.audit.record(
+        {
+          actorUserId: ctx.user.id,
+          action: "interview.consent_recorded",
+          entityType: "interview_session",
+          entityId: id,
+          summary: {
+            consentId: consent.id,
+            cameraConsent: dto.cameraConsent,
+            microphoneConsent: dto.microphoneConsent,
+            screenConsent: dto.screenConsent,
+            monitoringConsent: dto.monitoringConsent ?? false,
+          },
+          requestId: ctx.requestId,
+        },
+        tx,
+      );
+      return consent;
+    });
+    return saved;
+  }
+
+  async withdrawConsent(id: string, dto: WithdrawConsentDto, ctx: RequestContext) {
+    const withdrawn = await this.prisma.$transaction(async (tx) => {
+      const s = await this.lockOwned(tx, id, ctx.user);
+      const now = new Date();
+      const existing = await tx.interviewConsent.findMany({ where: { sessionId: id, withdrawnAt: null }, select: { id: true } });
+      if (existing.length > 0) {
+        await tx.interviewConsent.updateMany({
+          where: { sessionId: id, withdrawnAt: null },
+          data: {
+            withdrawnAt: now,
+            alternativeRequestedAt: dto.requestAlternative !== false ? now : null,
+            alternativeReason: dto.reason ?? "candidate_declined",
+          },
+        });
+      } else {
+        await tx.interviewConsent.create({
+          data: {
+            sessionId: id,
+            candidateId: ctx.user.candidateId!,
+            consentVersion: "v2-recording-2026-11",
+            policyReference: this.config.get("RECORDING_POLICY_REFERENCE", { infer: true }) || "BALITECH-INT-REC-V2",
+            withdrawnAt: now,
+            alternativeRequestedAt: dto.requestAlternative !== false ? now : null,
+            alternativeReason: dto.reason ?? "candidate_declined",
+          },
+        });
+      }
+      if (s.status === "IN_PROGRESS") {
+        await tx.interviewSession.update({
+          where: { id },
+          data: { status: "INTERRUPTED", lastActivityAt: now, progressEvents: { create: { type: "INTERRUPTED", metadata: { reason: "consent_withdrawn" } } } },
+        });
+      }
+      await this.audit.record(
+        {
+          actorUserId: ctx.user.id,
+          action: "interview.consent_withdrawn",
+          entityType: "interview_session",
+          entityId: id,
+          summary: { reason: dto.reason ?? "candidate_declined", requestAlternative: dto.requestAlternative !== false },
+          requestId: ctx.requestId,
+        },
+        tx,
+      );
+      return { withdrawnAt: now.toISOString(), requestAlternative: dto.requestAlternative !== false };
+    });
+    return withdrawn;
   }
 
   // ─────────────────────────── Candidate lifecycle ───────────────────────────
@@ -185,6 +316,19 @@ export class InterviewsService {
       if (s.status === "IN_PROGRESS") return "ok" as const; // repeated Start/Resume clicks: no new events
       if (s.status === "PENDING") {
         if (!consent) throw unprocessable("VALIDATION_FAILED", "Consent is required before the interview can start.", { consentRequired: true });
+        const latestConsent = await tx.interviewConsent.findFirst({ where: { sessionId: id }, orderBy: { consentedAt: "desc" } });
+        if (latestConsent?.alternativeRequestedAt || latestConsent?.withdrawnAt) {
+          throw conflict("ALTERNATIVE_ASSESSMENT_REQUESTED", "Consent was withdrawn or an alternative assessment was requested. Grant recording consent before starting.");
+        }
+        const recordingRequired =
+          this.config.get("RECORDING_ENABLED", { infer: true }) &&
+          this.config.get("RECORDING_UPLOAD_ENABLED", { infer: true });
+        if (recordingRequired) {
+          const cameraRequired = this.config.get("RECORDING_CAMERA_ENABLED", { infer: true });
+          if (!latestConsent || !latestConsent.microphoneGranted || !latestConsent.screenGranted || (cameraRequired && !latestConsent.cameraGranted)) {
+            throw unprocessable("RECORDING_CONSENT_REQUIRED", "Explicit camera, microphone, and screen recording consent is required before starting.");
+          }
+        }
         await tx.interviewSession.update({
           where: { id },
           data: { status: "IN_PROGRESS", startedAt: now, lastActivityAt: now, progressEvents: { create: { type: "STARTED", metadata: { consentAcceptedAt: now.toISOString() } } } },
@@ -382,6 +526,22 @@ export class InterviewsService {
       expiresAt: s.expiresAt,
       remainingSeconds,
       lastActivityAt: s.lastActivityAt,
+      latestConsent: s.consents?.[0]
+        ? {
+          id: s.consents[0].id,
+          consentVersion: s.consents[0].consentVersion,
+          policyReference: s.consents[0].policyReference,
+          cameraGranted: s.consents[0].cameraGranted,
+          microphoneGranted: s.consents[0].microphoneGranted,
+          screenGranted: s.consents[0].screenGranted,
+          monitoringGranted: s.consents[0].monitoringGranted,
+          systemAudioGranted: s.consents[0].systemAudioGranted,
+          consentedAt: s.consents[0].consentedAt,
+          withdrawnAt: s.consents[0].withdrawnAt,
+          alternativeRequestedAt: s.consents[0].alternativeRequestedAt,
+          alternativeReason: s.consents[0].alternativeReason,
+        }
+        : null,
       confirmedAnswers: s.questions
         .map((q) => ({ q, a: s.answers.find((x) => x.sessionQuestionId === q.id) }))
         .filter((x) => x.a)

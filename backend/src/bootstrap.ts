@@ -22,9 +22,9 @@ export function configureApp(app: NestExpressApplication): INestApplication {
   app.enableCors({
     // Exact-match origins plus custom-header/origin checks protect admin cookie mutations.
     origin: (origin, cb) => cb(null, !origin || origins.includes(origin)),
-    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Authorization", "Content-Type", "X-Request-Id", "X-Admin-Request"],
-    exposedHeaders: ["X-Request-Id", "Server-Timing"],
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Authorization", "Content-Type", "X-Request-Id", "X-Admin-Request", "Range"],
+    exposedHeaders: ["X-Request-Id", "Server-Timing", "ETag", "Content-Range", "Accept-Ranges", "Content-Length"],
     credentials: true,
     maxAge: 600,
   });

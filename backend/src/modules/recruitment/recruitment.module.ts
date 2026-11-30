@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Injectable, Module, Param, ParseUUIDPipe, Patch, Query } from "@nestjs/common";
 import { ApiBearerAuth, ApiProperty, ApiPropertyOptional, ApiTags } from "@nestjs/swagger";
-import { CandidateTrack, HrReviewStatus, Prisma } from "@prisma/client";
+import { CandidateTrack, HrReviewStatus, InterviewStatus, Prisma } from "@prisma/client";
 import { Transform } from "class-transformer";
 import { IsBoolean, IsEnum, IsOptional, IsString, IsUUID, MaxLength } from "class-validator";
 import { PrismaService } from "../../database/prisma.service";
@@ -8,11 +8,13 @@ import { RequirePermissions } from "../../common/decorators";
 import { PERMISSIONS } from "../../common/constants/permissions";
 import { ALLOWED_HR_TRANSITIONS, RECRUITMENT_STATUS_LABELS, RECRUITMENT_STATUS_ORDER } from "../../common/constants/recruitment";
 import { Ctx, Paged, type RequestContext } from "../../common/http";
-import { notFound } from "../../common/errors";
+import { forbidden, notFound } from "../../common/errors";
 import { PageQueryDto, pageArgs, pageMeta } from "../../common/pagination";
 import { AccessScope } from "../../common/access-scope";
 import type { AuthUser } from "../../common/auth-user";
 import { AuditService } from "../audit/audit.module";
+import { computeOverallAnalysis, type NlpQuestionMetric } from "../assessment/overall-analysis";
+import type { Findings } from "../assessment/contracts";
 
 const P = PERMISSIONS;
 const toBool = ({ value }: { value: unknown }) => value === true || value === "true";
@@ -22,6 +24,9 @@ const toBool = ({ value }: { value: unknown }) => value === true || value === "t
 class PipelineQueryDto {
   @ApiPropertyOptional({ enum: CandidateTrack }) @IsOptional() @IsEnum(CandidateTrack) category?: CandidateTrack;
   @ApiPropertyOptional({ format: "uuid" }) @IsOptional() @IsUUID() jobRoleId?: string;
+  @ApiPropertyOptional({ format: "uuid" }) @IsOptional() @IsUUID() assignedRecruiterId?: string;
+  @ApiPropertyOptional({ enum: InterviewStatus }) @IsOptional() @IsEnum(InterviewStatus) interviewStatus?: InterviewStatus;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(120) search?: string;
 }
 
 @ApiTags("recruitment")
@@ -34,7 +39,17 @@ class RecruitmentController {
   @Get("pipeline")
   @RequirePermissions(P.APPLICATIONS_READ)
   async pipeline(@Query() q: PipelineQueryDto, @Ctx() { user }: RequestContext) {
-    const where: Prisma.ApplicationWhereInput = { AND: [this.scope.applicationWhere(user), { jobRoleId: q.jobRoleId }, q.category ? { candidate: { category: q.category } } : {}] };
+    const search = q.search?.trim();
+    const where: Prisma.ApplicationWhereInput = {
+      AND: [
+        this.scope.applicationWhere(user),
+        { candidate: { deletedAt: null } },
+        { jobRoleId: q.jobRoleId, assignedRecruiterId: q.assignedRecruiterId },
+        q.category ? { candidate: { category: q.category } } : {},
+        q.interviewStatus ? { interviews: { some: { status: q.interviewStatus } } } : {},
+        search ? { candidate: { OR: [{ fullName: { contains: search, mode: "insensitive" } }, { email: { contains: search, mode: "insensitive" } }] } } : {},
+      ],
+    };
     const grouped = await this.prisma.application.groupBy({ by: ["status"], where, _count: { _all: true } });
     const counts = new Map(grouped.map((g) => [g.status, g._count._all]));
     const stages = RECRUITMENT_STATUS_ORDER.map((status, i) => ({ status, label: RECRUITMENT_STATUS_LABELS[status], position: i + 1, count: counts.get(status) ?? 0 }));
@@ -65,7 +80,11 @@ export class HrReviewsService {
   constructor(private readonly prisma: PrismaService, private readonly audit: AuditService, private readonly scope: AccessScope) {}
 
   async list(q: ReviewQueryDto, user: AuthUser) {
-    const where: Prisma.HrReviewWhereInput = { status: q.status, application: this.scope.applicationWhere(user), ...(q.mine ? { reviewerId: user.id } : {}) };
+    const where: Prisma.HrReviewWhereInput = {
+      status: q.status,
+      application: { ...this.scope.applicationWhere(user), candidate: { deletedAt: null } },
+      ...(q.mine ? { reviewerId: user.id } : {}),
+    };
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.hrReview.findMany({
         where,
@@ -135,6 +154,7 @@ class HrReviewsController {
 
 class AssessmentQueryDto {
   @ApiPropertyOptional({ format: "uuid" }) @IsOptional() @IsUUID() interviewId?: string;
+  @ApiPropertyOptional() @IsOptional() @Transform(toBool) @IsBoolean() archived?: boolean;
 }
 
 const NOT_GENERATED = "Assessment observations support human review. Similarity is not factual accuracy. External processing requires provider approval.";
@@ -148,8 +168,17 @@ class AssessmentsController {
   @Get()
   @RequirePermissions(P.ASSESSMENTS_READ)
   async list(@Query() q: AssessmentQueryDto, @Ctx() { user }: RequestContext) {
+    if (q.archived && !user.roles.some((r) => r === "SUPER_ADMIN" || r === "HR_MANAGER")) {
+      throw forbidden("Archived assessment records require HR Manager or Super Admin access.");
+    }
     const rows = await this.prisma.assessmentReport.findMany({
-      where: { sessionId: q.interviewId, session: { application: this.scope.applicationWhere(user) } },
+      where: {
+        sessionId: q.interviewId,
+        session: {
+          application: this.scope.applicationWhere(user),
+          candidate: { deletedAt: q.archived ? { not: null } : null },
+        },
+      },
       orderBy: { createdAt: "desc" },
       take: 100,
       select: { id: true, sessionId: true, version: true, status: true, isSample: true, generatedAt: true, createdAt: true },
@@ -162,10 +191,24 @@ class AssessmentsController {
   async get(@Param("id", ParseUUIDPipe) id: string, @Ctx() { user }: RequestContext) {
     const r = await this.prisma.assessmentReport.findFirst({
       where: { id, session: { application: this.scope.applicationWhere(user) } },
-      include: { criteria: { orderBy: { position: "asc" } }, observations: true, corrections: { orderBy: { createdAt: "asc" } } },
+      include: {
+        criteria: { orderBy: { position: "asc" } },
+        observations: true,
+        corrections: { orderBy: { createdAt: "asc" } },
+        session: { select: { _count: { select: { questions: true } } } },
+      },
     });
     if (!r) throw notFound("Assessment");
-    return { ...r, notice: r.status === "COMPLETED" ? null : NOT_GENERATED };
+    const { session, ...rest } = r;
+    const overallAnalysis = computeOverallAnalysis({
+      status: r.status,
+      generatedAt: r.generatedAt,
+      totalQuestions: session._count.questions,
+      findings: r.findings as unknown as Findings | null,
+      nlp: r.nlp as unknown as NlpQuestionMetric[] | null,
+      rubricSnapshot: r.rubricSnapshot as unknown as { questionId: string; version: number }[] | null,
+    });
+    return { ...rest, overallAnalysis, notice: r.status === "COMPLETED" ? null : NOT_GENERATED };
   }
 }
 

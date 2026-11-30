@@ -14,7 +14,19 @@ import type { EnvironmentVariables } from "../../config/env.validation";
 export const ADMIN_COOKIE = "interviewos_admin_session";
 export const passwordHash = (password: string) => argon2.hash(password, { type: argon2.argon2id, memoryCost: 65536, timeCost: 3, parallelism: 1 });
 export function checkPassword(password: string) {
-  if (password.length < 14 || password.length > 128 || !/[a-z]/.test(password) || !/[A-Z]/.test(password) || !/\d/.test(password) || !/[^a-zA-Z0-9]/.test(password) || /^(.)\1+$/.test(password)) throw unprocessable("VALIDATION_FAILED", "Use 14–128 characters including upper/lowercase letters, a number and a symbol.");
+  if (
+    password.length < 8 ||
+    password.length > 128 ||
+    !/[A-Z]/.test(password) ||
+    !/\d/.test(password) ||
+    !/[^a-zA-Z0-9]/.test(password) ||
+    /^(.)\1+$/.test(password)
+  ) {
+    throw unprocessable(
+      "VALIDATION_FAILED",
+      "Use 8–128 characters with at least 1 uppercase letter, 1 number and 1 special character.",
+    );
+  }
 }
 export const sessionHash = (token: string) => createHash("sha256").update(token).digest("hex");
 const rejectLogin = () => new AppError("UNAUTHENTICATED", "Invalid email or password, or access is temporarily unavailable.", HttpStatus.UNAUTHORIZED);

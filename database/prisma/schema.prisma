@@ -164,6 +164,9 @@ model User {
   displayName   String?       @map("display_name")
   status        AccountStatus @default(ACTIVE)
   lastLoginAt   DateTime?     @map("last_login_at") @db.Timestamptz(3)
+  deletedAt     DateTime?     @map("deleted_at") @db.Timestamptz(3)
+  deletedById   String?       @map("deleted_by_id") @db.Uuid
+  deletionReason String?      @map("deletion_reason")
   createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -181,6 +184,7 @@ model User {
   publishedVersions QuestionSetVersion[] @relation("PublishedBy")
 
   @@index([email])
+  @@index([status, deletedAt])
   @@map("users")
 }
 
@@ -273,12 +277,14 @@ model Candidate {
   category            CandidateTrack
   location            String?
   isSample            Boolean        @default(false) @map("is_sample")
+  deletedAt           DateTime?      @map("deleted_at") @db.Timestamptz(3)
   createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt           DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
   user                User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
   applications        Application[]
   interviews          InterviewSession[]
   media               MediaAsset[]
+  recordingConsents   InterviewConsent[]
 
   @@index([email])
   @@index([fullName])
@@ -456,6 +462,7 @@ model InterviewSession {
   assessments           AssessmentReport[]
   media                 MediaAsset[]
   recordings            InterviewRecording[]
+  consents              InterviewConsent[]
   sessionEvents         InterviewSessionEvent[]
 
   @@index([candidateId])
@@ -768,18 +775,54 @@ model AdminSession {
  @@map("admin_sessions")
 }
 
+model InterviewConsent {
+  id                     String             @id @default(uuid()) @db.Uuid
+  sessionId              String             @map("session_id") @db.Uuid
+  candidateId            String             @map("candidate_id") @db.Uuid
+  consentVersion         String             @map("consent_version")
+  policyReference        String             @map("policy_reference")
+  cameraGranted          Boolean            @default(false) @map("camera_granted")
+  microphoneGranted      Boolean            @default(false) @map("microphone_granted")
+  screenGranted          Boolean            @default(false) @map("screen_granted")
+  monitoringGranted      Boolean            @default(false) @map("monitoring_granted")
+  systemAudioGranted     Boolean            @default(false) @map("system_audio_granted")
+  consentedAt            DateTime           @default(now()) @map("consented_at") @db.Timestamptz(3)
+  withdrawnAt            DateTime?          @map("withdrawn_at") @db.Timestamptz(3)
+  alternativeRequestedAt DateTime?          @map("alternative_requested_at") @db.Timestamptz(3)
+  alternativeReason      String?            @map("alternative_reason")
+  createdAt              DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+  session                InterviewSession   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  candidate              Candidate          @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  recordings             InterviewRecording[]
+
+  @@index([sessionId, consentedAt])
+  @@index([candidateId])
+  @@map("interview_consents")
+}
+
 model InterviewRecording {
   id String @id @default(uuid()) @db.Uuid
   sessionId String @map("session_id") @db.Uuid
   candidateId String @map("candidate_id") @db.Uuid
+  consentId String? @map("consent_id") @db.Uuid
   clientId String @unique @map("client_id") @db.Uuid
+  segmentIndex Int @default(1) @map("segment_index")
+  recordingType String @default("combined_screen_camera") @map("recording_type")
   status String @default("RECORDING")
   objectKey String @unique @map("object_key")
   uploadId String? @map("upload_id")
   contentType String @map("content_type")
   sizeBytes Int? @map("size_bytes")
   durationMs Int? @map("duration_ms")
+  missingChunks Int @default(0) @map("missing_chunks")
+  interruptionReason String? @map("interruption_reason")
+  cameraStatus       String? @map("camera_status")
+  cameraPermission   String? @map("camera_permission")
+  lastUploadAt       DateTime? @map("last_upload_at") @db.Timestamptz(3)
   consentAt DateTime @default(now()) @map("consent_at") @db.Timestamptz(3)
+  startedAt DateTime? @map("started_at") @db.Timestamptz(3)
+  endedAt DateTime? @map("ended_at") @db.Timestamptz(3)
   policyReference String @map("policy_reference")
   monitoringConsent Boolean @default(false) @map("monitoring_consent")
   cameraConsent Boolean @map("camera_consent")
@@ -791,6 +834,7 @@ model InterviewRecording {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
   session InterviewSession @relation(fields:[sessionId], references:[id], onDelete: Restrict)
+  consent InterviewConsent? @relation(fields:[consentId], references:[id], onDelete: SetNull)
   segments RecordingSegment[]
   events InterviewSessionEvent[]
   @@index([sessionId, createdAt])
@@ -820,4 +864,31 @@ model InterviewSessionEvent {
   recording InterviewRecording @relation(fields:[recordingId], references:[id], onDelete: Cascade)
   @@index([sessionId, occurredAt])
   @@map("interview_session_events")
+}
+
+model InterviewVoiceConfig {
+  id                     String   @id @default(uuid()) @db.Uuid
+  key                    String   @unique @default("default")
+  version                Int      @default(1)
+  ttsVoiceName           String?  @map("tts_voice_name")
+  ttsLanguage            String   @default("en-US") @map("tts_language")
+  ttsAccent              String   @default("en-US") @map("tts_accent")
+  ttsRate                Float    @default(0.95) @map("tts_rate")
+  ttsPitch               Float    @default(1.0) @map("tts_pitch")
+  ttsVolume              Float    @default(1.0) @map("tts_volume")
+  sttProvider            String   @default("deepgram-nova-3") @map("stt_provider")
+  sttLanguage            String   @default("en-US") @map("stt_language")
+  sttInterimResults      Boolean  @default(true) @map("stt_interim_results")
+  sttEndpointingMs       Int      @default(400) @map("stt_endpointing_ms")
+  sttSmartFormat         Boolean  @default(true) @map("stt_smart_format")
+  sttConnectionTimeoutMs Int      @default(12000) @map("stt_connection_timeout_ms")
+  sttMaxReconnects       Int      @default(2) @map("stt_max_reconnects")
+  micNoiseSuppression    Boolean  @default(true) @map("mic_noise_suppression")
+  micEchoCancellation    Boolean  @default(true) @map("mic_echo_cancellation")
+  micAutoGainControl     Boolean  @default(true) @map("mic_auto_gain_control")
+  updatedByUserId        String?  @map("updated_by_user_id") @db.Uuid
+  createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt              DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("interview_voice_configs")
 }

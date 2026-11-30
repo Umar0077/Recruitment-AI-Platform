@@ -24,3 +24,18 @@ Target: one Linux VM with Docker Engine + Compose, Nginx on the host, a DNS name
 
 Back up → `docker compose build && docker compose up -d` (migrations run first). Migrations are forward-only;
 roll back by deploying the previous image only if no migration ran, otherwise restore the backup.
+
+## Independent Facial Expression V5 FastAPI Server
+
+The V5 PyTorch ensemble runs as an independent Python FastAPI service (never exposed directly to unauthenticated browser visitors).
+
+1. **Local Development:**
+   - Run the standalone V5 server on loopback (`V5_HOST=127.0.0.1`, `V5_PORT=8000`) with a strong `V5_SERVICE_TOKEN`.
+   - Set in `backend/.env`:
+     - `MODEL_LAB_ENABLED=true`
+     - `V5_SERVICE_URL=http://127.0.0.1:8000`
+     - `V5_SERVICE_TOKEN=<matching-token>`
+2. **Production (Private Network + TLS):**
+   - Bind FastAPI to `127.0.0.1:8000` on the model server with `V5_ENABLE_TESTER=false`, behind Nginx/Caddy TLS on a private/VPN hostname (e.g. `https://v5-internal.example.com`).
+   - Update only the NestJS backend environment (`V5_SERVICE_URL=https://v5-internal.example.com` and `V5_SERVICE_TOKEN=<prod-token>`) and restart the backend — **no Next.js frontend rebuild is required**.
+   - Never place `V5_SERVICE_TOKEN` or `DEEPGRAM_API_KEY` in `NEXT_PUBLIC_*` variables.

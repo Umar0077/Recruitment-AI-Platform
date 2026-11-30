@@ -11,7 +11,7 @@ class LoginDto {
 }
 class ChangeDto {
   @IsString() @MinLength(1) @MaxLength(128) currentPassword!: string;
-  @IsString() @MinLength(14) @MaxLength(128) newPassword!: string;
+  @IsString() @MinLength(8) @MaxLength(128) newPassword!: string;
 }
 class CreateDto extends LoginDto {
   @IsString() @MinLength(2) @MaxLength(120) fullName!: string;

@@ -31,6 +31,12 @@ function Onboarding() {
         await auth.refresh(true);
         await Promise.all([qc.invalidateQueries({ queryKey: ["portal"] }), qc.invalidateQueries({ queryKey: ["interview", result.interviewId] })]);
         router.replace("/candidate/interview");
+      } else if (result.state === "select_role") {
+        const eligibleRoles = result.roles.filter((r) => r.code === "FE-CLOSER" || r.track === "EXPERIENCED_FE_CLOSER");
+        setChoices({ state: "select_role", roles: eligibleRoles });
+        if (eligibleRoles.length === 1) {
+          setSelection(eligibleRoles[0]!.code);
+        }
       } else setChoices(result);
     },
   });

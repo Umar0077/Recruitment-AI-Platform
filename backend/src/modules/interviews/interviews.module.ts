@@ -4,7 +4,7 @@ import { Throttle } from "@nestjs/throttler";
 import { RequirePermissions } from "../../common/decorators";
 import { PERMISSIONS } from "../../common/constants/permissions";
 import { Ctx, Paged, type RequestContext } from "../../common/http";
-import { InitialInterviewDto, CreateInterviewDto, InterviewListQueryDto, SaveAnswerDto, StartInterviewDto } from "./interviews.dto";
+import { InitialInterviewDto, CreateInterviewDto, InterviewListQueryDto, SaveAnswerDto, StartInterviewDto, RecordConsentDto, WithdrawConsentDto } from "./interviews.dto";
 import { InterviewsService } from "./interviews.service";
 
 const P = PERMISSIONS;
@@ -52,6 +52,27 @@ class InterviewsController {
   @Get(":id/progress")
   progress(@Param("id", ParseUUIDPipe) id: string, @Ctx() { user }: RequestContext) {
     return this.svc.progress(id, user);
+  }
+
+  @Get(":id/consent")
+  getConsent(@Param("id", ParseUUIDPipe) id: string, @Ctx() { user }: RequestContext) {
+    return this.svc.getConsent(id, user);
+  }
+
+  @Post(":id/consent")
+  @HttpCode(200)
+  @RequirePermissions(P.INTERVIEWS_TAKE)
+  @ApiOperation({ summary: "Record explicit granular consent for interview text, camera, microphone, and screen recording." })
+  recordConsent(@Param("id", ParseUUIDPipe) id: string, @Body() dto: RecordConsentDto, @Ctx() ctx: RequestContext) {
+    return this.svc.recordConsent(id, dto, ctx);
+  }
+
+  @Post(":id/consent/withdraw")
+  @HttpCode(200)
+  @RequirePermissions(P.INTERVIEWS_TAKE)
+  @ApiOperation({ summary: "Withdraw consent or request an alternative assessment without starting recording." })
+  withdrawConsent(@Param("id", ParseUUIDPipe) id: string, @Body() dto: WithdrawConsentDto, @Ctx() ctx: RequestContext) {
+    return this.svc.withdrawConsent(id, dto, ctx);
   }
 
   @Post(":id/start")

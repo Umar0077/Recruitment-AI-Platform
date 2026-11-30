@@ -1,19 +1,23 @@
-import { Body, Controller, Get, HttpCode, Injectable, Module, Param, ParseUUIDPipe, Patch, Post, Query } from "@nestjs/common";
+import { Body, Controller, Delete, Get, HttpCode, Injectable, Module, Optional, Param, ParseUUIDPipe, Patch, Post, Query } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from "@nestjs/swagger";
-import { CandidateTrack, InterviewStatus, Prisma, RecruitmentStatus } from "@prisma/client";
-import { IsDateString, IsEmail, IsEnum, IsIn, IsObject, IsOptional, IsString, IsUUID, MaxLength, MinLength, ValidateIf } from "class-validator";
+import { AccountStatus, CandidateTrack, InterviewStatus, Prisma, RecruitmentStatus } from "@prisma/client";
+import { Transform } from "class-transformer";
+import { IsBoolean, IsDateString, IsEmail, IsEnum, IsIn, IsObject, IsOptional, IsString, IsUUID, MaxLength, MinLength, ValidateIf } from "class-validator";
+import { randomUUID } from "node:crypto";
 import { PrismaService } from "../../database/prisma.service";
 import { RequirePermissions } from "../../common/decorators";
 import { PERMISSIONS } from "../../common/constants/permissions";
 import { RECRUITMENT_STATUS_LABELS, isAllowedHrTransition, ALLOWED_HR_TRANSITIONS } from "../../common/constants/recruitment";
 import { Ctx, Paged, type RequestContext } from "../../common/http";
-import { conflict, notFound, unprocessable } from "../../common/errors";
+import { conflict, forbidden, notFound, unprocessable } from "../../common/errors";
 import { PageQueryDto, pageArgs, pageMeta } from "../../common/pagination";
 import { AccessScope } from "../../common/access-scope";
 import type { AuthUser } from "../../common/auth-user";
 import { AuditService } from "../audit/audit.module";
 import { interviewReference } from "../interviews/interviews.service";
 import { NotificationsService } from "../notifications/notifications.module";
+import { FirebaseAdminService } from "../../integrations/firebase/firebase-admin.service";
+import { UsersModule, UsersService } from "../users/users.module";
 
 const P = PERMISSIONS;
 
@@ -41,8 +45,20 @@ class CreateCandidateDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(120) location?: string;
   @ApiProperty({ format: "uuid", description: "Job role the candidate applied for" }) @IsUUID() jobRoleId!: string;
   @ApiPropertyOptional({ format: "date-time" }) @IsOptional() @IsDateString() submittedAt?: string;
+  @ApiPropertyOptional({ format: "uuid" }) @IsOptional() @IsUUID() assignedRecruiterId?: string;
+  @ApiPropertyOptional() @IsOptional() @IsBoolean() createPortalAccount?: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MinLength(8) @MaxLength(128) password?: string;
   @ApiPropertyOptional({ description: "Track-specific application answers" }) @IsOptional() @IsObject() details?: Record<string, unknown>;
   @ApiPropertyOptional() @IsOptional() @IsObject() availability?: Record<string, unknown>;
+}
+
+class CandidateStatusDto {
+  @ApiProperty({ enum: AccountStatus }) @IsEnum(AccountStatus) status!: AccountStatus;
+}
+
+class CandidateDeleteDto {
+  @ApiProperty() @IsIn([true], { message: "Explicit confirmation is required." }) confirm!: boolean;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(300) reason?: string;
 }
 
 class UpdateCandidateDto {
@@ -56,6 +72,7 @@ const CANDIDATE_SORT = ["createdAt", "fullName"] as const;
 class CandidateQueryDto extends PageQueryDto {
   @ApiPropertyOptional({ enum: CandidateTrack }) @IsOptional() @IsEnum(CandidateTrack) category?: CandidateTrack;
   @ApiPropertyOptional({ enum: CANDIDATE_SORT }) @IsOptional() @IsIn(CANDIDATE_SORT) sortBy: (typeof CANDIDATE_SORT)[number] = "createdAt";
+  @ApiPropertyOptional() @IsOptional() @Transform(({ value }) => value === true || value === "true") @IsBoolean() archived?: boolean;
 }
 
 const APPLICATION_SORT = ["submittedAt", "statusChangedAt", "createdAt"] as const;
@@ -68,6 +85,7 @@ class ApplicationQueryDto extends PageQueryDto {
   @ApiPropertyOptional({ format: "date-time", description: "Submitted on/after" }) @IsOptional() @IsDateString() from?: string;
   @ApiPropertyOptional({ format: "date-time", description: "Submitted on/before" }) @IsOptional() @IsDateString() to?: string;
   @ApiPropertyOptional({ enum: APPLICATION_SORT }) @IsOptional() @IsIn(APPLICATION_SORT) sortBy: (typeof APPLICATION_SORT)[number] = "submittedAt";
+  @ApiPropertyOptional() @IsOptional() @Transform(({ value }) => value === true || value === "true") @IsBoolean() archived?: boolean;
 }
 
 class UpdateStatusDto {
@@ -93,11 +111,21 @@ export class CandidatesService {
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
     private readonly scope: AccessScope,
+    @Optional() private readonly firebase?: FirebaseAdminService,
+    @Optional() private readonly users?: UsersService,
   ) {}
 
+  private assertArchivedAccess(user: AuthUser) {
+    if (!user.roles.some((r) => r === "SUPER_ADMIN" || r === "HR_MANAGER")) {
+      throw forbidden("Archived candidate records require HR Manager or Super Admin access.");
+    }
+  }
+
   async listCandidates(q: CandidateQueryDto, user: AuthUser) {
+    if (q.archived) this.assertArchivedAccess(user);
     const scoped = this.scope.applicationWhere(user);
     const where: Prisma.CandidateWhereInput = {
+      deletedAt: q.archived ? { not: null } : null,
       category: q.category,
       ...(Object.keys(scoped).length ? { applications: { some: scoped } } : {}),
       ...(q.search ? { OR: [{ fullName: { contains: q.search, mode: "insensitive" } }, { email: { contains: q.search, mode: "insensitive" } }] } : {}),
@@ -107,7 +135,19 @@ export class CandidatesService {
         where,
         orderBy: { [q.sortBy]: q.sortDir },
         ...pageArgs(q),
-        select: { id: true, fullName: true, email: true, phone: true, category: true, location: true, isSample: true, createdAt: true, applications: { select: { id: true, status: true, jobRole: { select: { title: true } } }, orderBy: { submittedAt: "desc" }, take: 3 } },
+        select: {
+          id: true,
+          userId: true,
+          fullName: true,
+          email: true,
+          phone: true,
+          category: true,
+          location: true,
+          isSample: true,
+          createdAt: true,
+          user: { select: { id: true, status: true, deletedAt: true } },
+          applications: { select: { id: true, status: true, assignedRecruiterId: true, jobRole: { select: { title: true } } }, orderBy: { submittedAt: "desc" }, take: 3 },
+        },
       }),
       this.prisma.candidate.count({ where }),
     ]);
@@ -117,13 +157,16 @@ export class CandidatesService {
   async getCandidate(id: string, user: AuthUser) {
     const c = await this.prisma.candidate.findFirst({
       where: { id, ...this.candidateScope(user) },
-      include: { applications: { where: this.scope.applicationWhere(user), include: { jobRole: { select: { id: true, title: true, track: true } } }, orderBy: { submittedAt: "desc" } } },
+      include: {
+        user: { select: { id: true, status: true, emailVerified: true, lastLoginAt: true, deletedAt: true, roles: { select: { role: { select: { code: true } } } } } },
+        applications: { where: this.scope.applicationWhere(user), include: { jobRole: { select: { id: true, title: true, track: true } }, assignedRecruiter: { select: { id: true, displayName: true, email: true } } }, orderBy: { submittedAt: "desc" } },
+      },
     });
     if (!c) throw notFound("Candidate");
     return c;
   }
 
-  /** Staff-only manual entry. Public submissions arrive through the authenticated Careers integration. */
+  /** Staff-only manual entry. Optionally provisions a synced Firebase + User portal account and preserves recruiter ownership. */
   async createCandidate(dto: CreateCandidateDto, ctx: RequestContext) {
     if ((dto.details && !smallObject(dto.details)) || (dto.availability && !smallObject(dto.availability))) {
       throw unprocessable("VALIDATION_FAILED", "details/availability must be small flat objects.");
@@ -131,37 +174,155 @@ export class CandidatesService {
     const role = await this.prisma.jobRole.findUnique({ where: { id: dto.jobRoleId } });
     if (!role || !role.isActive) throw notFound("Job role");
     if (role.track !== dto.category) throw unprocessable("VALIDATION_FAILED", "The candidate category does not match the job role's track.");
-    return this.prisma.$transaction(async (tx) => {
-      const candidate = await tx.candidate.create({ data: { fullName: dto.fullName.trim(), email: dto.email?.toLowerCase(), phone: dto.phone, category: dto.category, location: dto.location } });
-      const application = await tx.application.create({
-        data: {
-          candidateId: candidate.id,
-          jobRoleId: role.id,
-          source: "MANUAL",
-          submittedAt: dto.submittedAt ? new Date(dto.submittedAt) : new Date(),
-          details: (dto.details ?? {}) as Prisma.InputJsonValue,
-          availability: (dto.availability ?? {}) as Prisma.InputJsonValue,
-          events: { create: { type: "APPLICATION_RECEIVED", toStatus: "APPLICATION_RECEIVED", actorUserId: ctx.user.id } },
-        },
+
+    const normalizedEmail = dto.email?.trim().toLowerCase();
+    const isScopedRecruiter =
+      ctx.user.roles.includes("RECRUITER") && !ctx.user.roles.some((r) => r === "SUPER_ADMIN" || r === "HR_MANAGER");
+    const assignee = isScopedRecruiter ? ctx.user.id : (dto.assignedRecruiterId ?? null);
+
+    if (assignee && !isScopedRecruiter) {
+      const staff = await this.prisma.user.findFirst({
+        where: { id: assignee, status: "ACTIVE", deletedAt: null, roles: { some: { role: { code: { in: ["RECRUITER", "HR_MANAGER", "SUPER_ADMIN"] } } } } },
+        select: { id: true },
       });
-      await this.audit.record({ actorUserId: ctx.user.id, action: "candidate.created", entityType: "candidate", entityId: candidate.id, summary: { applicationId: application.id, jobRoleId: role.id, source: "MANUAL" }, requestId: ctx.requestId }, tx);
-      return { ...candidate, applications: [application] };
-    });
+      if (!staff) throw unprocessable("VALIDATION_FAILED", "The assigned recruiter must be an active staff account.");
+    }
+
+    if (normalizedEmail) {
+      const existingCandidate = await this.prisma.candidate.findFirst({
+        where: { email: { equals: normalizedEmail, mode: "insensitive" }, deletedAt: null },
+        select: { id: true },
+      });
+      if (existingCandidate) {
+        throw conflict("CONFLICT", "A candidate profile with this email already exists.");
+      }
+      if (dto.createPortalAccount) {
+        const existingUser = await this.prisma.user.findFirst({
+          where: { email: { equals: normalizedEmail, mode: "insensitive" }, deletedAt: null },
+          select: { id: true },
+        });
+        if (existingUser) {
+          throw conflict("CONFLICT", "An account with this email already exists.");
+        }
+      }
+    } else if (dto.createPortalAccount) {
+      throw unprocessable("VALIDATION_FAILED", "An email address is required to create a candidate login account.");
+    }
+
+    const provisioned =
+      dto.createPortalAccount && normalizedEmail && this.firebase?.configured
+        ? await this.firebase.provisionCandidateUser({ email: normalizedEmail, displayName: dto.fullName.trim(), password: dto.password })
+        : null;
+
+    if (provisioned) {
+      const uidTaken = await this.prisma.user.findUnique({ where: { firebaseUid: provisioned.uid }, select: { id: true } });
+      if (uidTaken) throw conflict("CONFLICT", "That Firebase identity is already linked to another user.");
+    }
+
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        let userId: string | null = null;
+        if (dto.createPortalAccount && normalizedEmail) {
+          const candRole = await tx.role.findUniqueOrThrow({ where: { code: "CANDIDATE" } });
+          const createdUser = await tx.user.create({
+            data: {
+              firebaseUid: provisioned ? provisioned.uid : `pending-invite:${randomUUID()}`,
+              email: normalizedEmail,
+              emailVerified: provisioned?.emailVerified ?? false,
+              displayName: dto.fullName.trim(),
+              status: provisioned ? "ACTIVE" : "INVITED",
+              roles: { create: { roleId: candRole.id, assignedById: ctx.user.id } },
+              identities: provisioned ? { create: { provider: provisioned.provider, email: normalizedEmail } } : undefined,
+            },
+          });
+          userId = createdUser.id;
+        }
+
+        const candidate = await tx.candidate.create({
+          data: {
+            userId,
+            fullName: dto.fullName.trim(),
+            email: normalizedEmail,
+            phone: dto.phone?.trim() || null,
+            category: dto.category,
+            location: dto.location?.trim() || null,
+          },
+        });
+        const application = await tx.application.create({
+          data: {
+            candidateId: candidate.id,
+            jobRoleId: role.id,
+            source: "MANUAL",
+            assignedRecruiterId: assignee,
+            submittedAt: dto.submittedAt ? new Date(dto.submittedAt) : new Date(),
+            details: (dto.details ?? {}) as Prisma.InputJsonValue,
+            availability: (dto.availability ?? {}) as Prisma.InputJsonValue,
+            events: { create: { type: "APPLICATION_RECEIVED", toStatus: "APPLICATION_RECEIVED", actorUserId: ctx.user.id } },
+          },
+        });
+        await this.audit.record(
+          {
+            actorUserId: ctx.user.id,
+            action: "candidate.created",
+            entityType: "candidate",
+            entityId: candidate.id,
+            summary: { applicationId: application.id, jobRoleId: role.id, userId, firebaseSynced: !!provisioned, assignedRecruiterId: assignee, source: "MANUAL" },
+            requestId: ctx.requestId,
+          },
+          tx,
+        );
+        return { ...candidate, applications: [application] };
+      });
+    } catch (e) {
+      if (provisioned?.createdInFirebase) {
+        await this.firebase?.rollbackCreatedUser(provisioned.uid);
+      }
+      throw e;
+    }
   }
 
   async updateCandidate(id: string, dto: UpdateCandidateDto, ctx: RequestContext) {
-    await this.getCandidate(id, ctx.user);
+    const before = await this.getCandidate(id, ctx.user);
+    const nextEmail = dto.email?.trim().toLowerCase();
     return this.prisma.$transaction(async (tx) => {
-      const c = await tx.candidate.update({ where: { id }, data: { ...dto, email: dto.email?.toLowerCase() } });
+      const c = await tx.candidate.update({ where: { id }, data: { ...dto, email: nextEmail } });
+      if (before.userId && (dto.fullName || nextEmail)) {
+        await tx.user.update({
+          where: { id: before.userId },
+          data: { ...(dto.fullName ? { displayName: dto.fullName.trim() } : {}), ...(nextEmail ? { email: nextEmail } : {}) },
+        });
+      }
       await this.audit.record({ actorUserId: ctx.user.id, action: "candidate.updated", entityType: "candidate", entityId: id, summary: { fields: Object.keys(dto) }, requestId: ctx.requestId }, tx);
       return c;
     });
   }
 
+  async setCandidateAccountStatus(id: string, status: AccountStatus, ctx: RequestContext) {
+    const c = await this.getCandidate(id, ctx.user);
+    if (!c.userId || !this.users) throw unprocessable("VALIDATION_FAILED", "This candidate has no linked portal user account.");
+    return this.users.setStatus(c.userId, { status }, ctx, true);
+  }
+
+  async getCandidateDeletionPreview(id: string, user: AuthUser) {
+    const c = await this.getCandidate(id, user);
+    if (!c.userId || !this.users) {
+      throw unprocessable("VALIDATION_FAILED", "This candidate has no user account; manage via user deletion if linked.");
+    }
+    return this.users.deletionPreview(c.userId, user);
+  }
+
+  async deleteCandidateAccount(id: string, body: { confirm: boolean; reason?: string }, ctx: RequestContext) {
+    const c = await this.getCandidate(id, ctx.user);
+    if (!c.userId || !this.users) throw unprocessable("VALIDATION_FAILED", "This candidate has no linked user account.");
+    return this.users.deleteUser(c.userId, body, ctx);
+  }
+
   async listApplications(q: ApplicationQueryDto, user: AuthUser) {
+    if (q.archived) this.assertArchivedAccess(user);
     const where: Prisma.ApplicationWhereInput = {
       AND: [
         this.scope.applicationWhere(user),
+        { candidate: { deletedAt: q.archived ? { not: null } : null } },
         { status: q.status, jobRoleId: q.jobRoleId, assignedRecruiterId: q.assignedRecruiterId },
         q.category ? { candidate: { category: q.category } } : {},
         q.interviewStatus ? { interviews: { some: { status: q.interviewStatus } } } : {},
@@ -175,10 +336,31 @@ export class CandidatesService {
         orderBy: { [q.sortBy]: q.sortDir },
         ...pageArgs(q),
         include: {
-          candidate: { select: { id: true, fullName: true, email: true, category: true, location: true, isSample: true } },
+          candidate: {
+            select: {
+              id: true,
+              userId: true,
+              fullName: true,
+              email: true,
+              category: true,
+              location: true,
+              isSample: true,
+              deletedAt: true,
+              user: { select: { id: true, status: true, deletedAt: true } },
+            },
+          },
           jobRole: { select: { id: true, title: true, track: true } },
-          assignedRecruiter: { select: { id: true, displayName: true } },
-          interviews: { select: { id: true, status: true, submittedAt: true }, orderBy: { createdAt: "desc" }, take: 1 },
+          assignedRecruiter: { select: { id: true, displayName: true, email: true } },
+          interviews: {
+            select: {
+              id: true,
+              status: true,
+              submittedAt: true,
+              recordings: { where: { deletedAt: null }, select: { id: true, status: true } },
+            },
+            orderBy: { createdAt: "desc" },
+            take: 1,
+          },
         },
       }),
       this.prisma.application.count({ where }),
@@ -190,10 +372,27 @@ export class CandidatesService {
     const a = await this.prisma.application.findFirst({
       where: { id, ...this.scope.applicationWhere(user) },
       include: {
-        candidate: true,
+        candidate: {
+          include: {
+            user: { select: { id: true, status: true, emailVerified: true, lastLoginAt: true, deletedAt: true } },
+          },
+        },
         jobRole: true,
         assignedRecruiter: { select: { id: true, displayName: true, email: true } },
-        interviews: { select: { id: true, status: true, invitedAt: true, startedAt: true, submittedAt: true, expiresAt: true }, orderBy: { createdAt: "desc" } },
+        interviews: {
+          select: {
+            id: true,
+            status: true,
+            invitedAt: true,
+            startedAt: true,
+            completedAt: true,
+            submittedAt: true,
+            expiresAt: true,
+            _count: { select: { answers: true, questions: true } },
+            recordings: { where: { deletedAt: null }, select: { id: true, status: true, segmentIndex: true, durationMs: true, sizeBytes: true } },
+          },
+          orderBy: { createdAt: "desc" },
+        },
         reviews: { select: { id: true, status: true, reviewedAt: true, interviewSessionId: true } },
       },
     });
@@ -202,12 +401,15 @@ export class CandidatesService {
   }
 
   /** Access probes do not need the application's candidate, interview and review detail graph. */
-  private async assertApplicationAccess(id: string, user: AuthUser) {
+  private async assertApplicationAccess(id: string, user: AuthUser, requireActiveCandidate = false) {
     const application = await this.prisma.application.findFirst({
       where: { id, ...this.scope.applicationWhere(user) },
-      select: { id: true },
+      select: { id: true, candidate: { select: { deletedAt: true } } },
     });
     if (!application) throw notFound("Application");
+    if (requireActiveCandidate && application.candidate.deletedAt) {
+      throw conflict("CONFLICT", "Archived candidate records are read-only and cannot be modified.");
+    }
   }
 
   async timeline(id: string, user: AuthUser) {
@@ -221,7 +423,7 @@ export class CandidatesService {
 
   /** Manual HR status change: validated against the allowed transitions, locked, audited, timelined. */
   async updateStatus(id: string, dto: UpdateStatusDto, ctx: RequestContext) {
-    await this.assertApplicationAccess(id, ctx.user);
+    await this.assertApplicationAccess(id, ctx.user, true);
     const updated = await this.prisma.$transaction(async (tx) => {
       const [row] = await tx.$queryRaw<{ status: RecruitmentStatus }[]>`SELECT status FROM applications WHERE id = ${id}::uuid FOR UPDATE`;
       if (!row) throw notFound("Application");
@@ -260,7 +462,7 @@ export class CandidatesService {
   }
 
   async assign(id: string, dto: AssignDto, ctx: RequestContext) {
-    await this.assertApplicationAccess(id, ctx.user);
+    await this.assertApplicationAccess(id, ctx.user, true);
     if (dto.recruiterId) {
       const staff = await this.prisma.user.findFirst({ where: { id: dto.recruiterId, status: "ACTIVE", roles: { some: { role: { code: { in: ["RECRUITER", "HR_MANAGER", "SUPER_ADMIN"] } } } } } });
       if (!staff) throw unprocessable("VALIDATION_FAILED", "The assignee must be an active recruiter or HR manager.");
@@ -369,6 +571,31 @@ class CandidatesController {
   update(@Param("id", ParseUUIDPipe) id: string, @Body() dto: UpdateCandidateDto, @Ctx() ctx: RequestContext) {
     return this.svc.updateCandidate(id, dto, ctx);
   }
+
+  @Patch(":id/account-status")
+  @RequirePermissions(P.CANDIDATES_WRITE)
+  accountStatus(@Param("id", ParseUUIDPipe) id: string, @Body() dto: CandidateStatusDto, @Ctx() ctx: RequestContext) {
+    return this.svc.setCandidateAccountStatus(id, dto.status, ctx);
+  }
+
+  @Get(":id/deletion-preview")
+  @RequirePermissions(P.CANDIDATES_READ)
+  deletionPreview(@Param("id", ParseUUIDPipe) id: string, @Ctx() { user }: RequestContext) {
+    if (!user.permissions.has(P.USERS_MANAGE) && !user.permissions.has(P.CANDIDATES_WRITE)) {
+      throw forbidden();
+    }
+    return this.svc.getCandidateDeletionPreview(id, user);
+  }
+
+  @Delete(":id")
+  @RequirePermissions(P.CANDIDATES_WRITE)
+  deleteCandidate(
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: CandidateDeleteDto,
+    @Ctx() ctx: RequestContext,
+  ) {
+    return this.svc.deleteCandidateAccount(id, dto, ctx);
+  }
 }
 
 @ApiTags("applications")
@@ -416,6 +643,6 @@ class ApplicationsController {
   }
 }
 
-@Module({ controllers: [CandidatesController, ApplicationsController], providers: [CandidatesService], exports: [CandidatesService] })
+@Module({ imports: [UsersModule], controllers: [CandidatesController, ApplicationsController], providers: [CandidatesService], exports: [CandidatesService] })
 export class CandidatesModule {}
 

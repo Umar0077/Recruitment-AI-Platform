@@ -16,6 +16,8 @@ import { isApiMode } from "@/lib/config/environment";
 import { useCandidateFlow } from "@/lib/data/candidate-flow";
 import { useProgress } from "@/lib/data/queries";
 import { useFlowGate } from "@/components/candidate/flow-gate";
+import { useQuery } from "@tanstack/react-query";
+import { apiRequest } from "@/lib/api/client";
 import { ApiErrorPanel } from "@/components/api/query-state";
 
 export default function ResumePage() {
@@ -126,6 +128,16 @@ function ApiResume() {
   const f = useCandidateFlow();
   const gate = useFlowGate(f);
   const progress = useProgress(f.interviewId);
+  const recordings = useQuery({
+    queryKey: ["recordings", f.interviewId],
+    enabled: !!f.interviewId,
+    queryFn: ({ signal }) =>
+      apiRequest<{ recordings: { id: string; status: string; segmentIndex?: number }[] }>("/recordings", {
+        query: { sessionId: f.interviewId! },
+        signal,
+      }),
+    retry: false,
+  });
   if (gate) return gate;
   if (progress.isError) return <ApiErrorPanel error={progress.error} onRetry={() => void progress.refetch()} />;
   const p = progress.data;
@@ -178,6 +190,18 @@ function ApiResume() {
           </div>
         </dl>
         {p.nextQuestion && <p className="mt-5 text-sm text-fg-secondary">Next: <span className="font-medium text-fg">Question {p.nextQuestion.position} · {p.nextQuestion.category}</span> ({p.questionSetVersion})</p>}
+        {(() => {
+          const savedSegs = (recordings.data?.data.recordings ?? []).filter((r) => ["UPLOADED", "INTERRUPTED_RECOVERED", "RECORDING", "UPLOADING"].includes(r.status));
+          const recoveredSegs = savedSegs.filter((r) => r.status === "INTERRUPTED_RECOVERED" || r.status === "RECORDING");
+          return (
+            <p className="mt-3 text-xs text-fg-muted">
+              {savedSegs.length > 0
+                ? `${savedSegs.length} previous recording segment${savedSegs.length === 1 ? "" : "s"} preserved${recoveredSegs.length > 0 ? " (including partial crash-recovered chunks)" : ""}. `
+                : ""}
+              Because browser security prevents automatic screen sharing after a reload, you will confirm screen &amp; camera capture to start a new linked recording segment when resuming.
+            </p>
+          );
+        })()}
       </GlassCard>
       <div className="mt-8 flex flex-col gap-3 sm:flex-row">
         <Button size="lg" onClick={() => router.push("/candidate/interview/session")}><PlayCircle />Resume Interview</Button>

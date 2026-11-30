@@ -1,5 +1,6 @@
 import { analyze, cosine, normalize, semanticComparison, tfidf, tokenize } from "../../src/modules/assessment/nlp";
 import { validateFindings, validateSchema, RUBRIC_SCHEMA } from "../../src/modules/assessment/contracts";
+import { computeOverallAnalysis } from "../../src/modules/assessment/overall-analysis";
 import { draftFor } from "../../src/modules/assessment/drafts";
 import { providerAllowed, retryTime } from "../../src/modules/assessment/openrouter.service";
 import { EnvironmentVariables } from "../../src/config/env.validation";
@@ -31,10 +32,29 @@ describe("NLP diagnostics", () => {
     await expect(semanticComparison({ model: "test", embed: async () => [[]] }, "a", "b", [])).rejects.toThrow();
   });
 });
-const valid = () => ({ questions: [{ questionId: "q", relevance: "relevant", observedConcepts: [], strengths: [{ observation: "Listens", evidence: "I listen" }], reviewPoints: [], limitations: [] }], summary: { observedStrengths: ["Listens"], areasForHRReview: [], limitations: [], requiresHumanReview: true } });
+const valid = () => ({
+  questions: [
+    {
+      questionId: "q",
+      relevance: "relevant",
+      relevanceScore: 3,
+      objectivelyAssessable: false,
+      accuracyStatus: "not_objectively_verifiable",
+      accuracyScore: null as number | null,
+      completenessStatus: "complete",
+      observedConcepts: [],
+      missingKeyPoints: [],
+      strengths: [{ observation: "Listens", evidence: "I listen" }],
+      reviewPoints: [],
+      suggestedFollowUps: [],
+      limitations: [],
+    },
+  ],
+  summary: { observedStrengths: ["Listens"], areasForHRReview: [], limitations: [], requiresHumanReview: true },
+});
 describe("output validation and policy", () => {
   it("accepts grounded output", () => expect(validateFindings(valid(), [{ questionId: "q", answer: "I listen carefully." }])).toEqual(valid()));
-  it.each(["extra", "missing", "evidence", "id", "duplicate", "summary"])("rejects %s", kind => {
+  it.each(["extra", "missing", "evidence", "id", "duplicate", "summary", "fake_accuracy"])("rejects %s", kind => {
     const value = valid();
     if (kind === "extra") Object.assign(value, { hire: true });
     if (kind === "missing") Reflect.deleteProperty(value, "summary");
@@ -42,7 +62,45 @@ describe("output validation and policy", () => {
     if (kind === "id") value.questions[0].questionId = "other";
     if (kind === "duplicate") value.questions.push(value.questions[0]);
     if (kind === "summary") value.summary.observedStrengths = ["Unsupported"];
+    if (kind === "fake_accuracy") value.questions[0].accuracyScore = 88;
     expect(() => validateFindings(value, [{ questionId: "q", answer: "I listen carefully." }])).toThrow();
+  });
+  it("computes overall relevance and non-fabricated accuracy across mixed subjective and objective questions", () => {
+    const overallSubjective = computeOverallAnalysis({
+      status: "COMPLETED",
+      generatedAt: "2026-11-27T12:00:00Z",
+      totalQuestions: 1,
+      findings: valid() as never,
+      rubricSnapshot: [{ questionId: "q", version: 1 }],
+    });
+    expect(overallSubjective.overallRelevancePercentage).toBe(75);
+    expect(overallSubjective.overallAccuracyPercentage).toBeNull();
+    expect(overallSubjective.overallAccuracyLabel).toBe("Not Applicable — Human Review Required");
+
+    const mixed = computeOverallAnalysis({
+      status: "COMPLETED",
+      generatedAt: "2026-11-27T12:00:00Z",
+      totalQuestions: 2,
+      findings: {
+        questions: [
+          { ...valid().questions[0], questionId: "Q1", relevanceScore: 4 },
+          {
+            ...valid().questions[0],
+            questionId: "Q2",
+            relevance: "highly_relevant",
+            relevanceScore: 4,
+            objectivelyAssessable: true,
+            accuracyStatus: "verified_accurate",
+            accuracyScore: 90,
+          },
+        ],
+        summary: valid().summary,
+      } as never,
+    });
+    expect(mixed.overallRelevancePercentage).toBe(100);
+    expect(mixed.overallAccuracyPercentage).toBe(90);
+    expect(mixed.objectivelyAssessableCount).toBe(1);
+    expect(mixed.questionsRequiringHumanReview).toBe(1);
   });
   it.each(["FE-001", "FE-002", "FE-003", "FE-004", "CSR-001", "CSR-002", "CSR-003", "CSR-004"])("prepares valid draft %s", code => expect(() => validateSchema(draftFor(code), RUBRIC_SCHEMA)).not.toThrow());
   it("blocks personal data on free model even with a production toggle", () => {

@@ -7,13 +7,13 @@ import { toast } from "sonner";
 import { CandidateShell, HelpDialog } from "@/components/candidate/shell";
 import { Button } from "@/components/ui/button";
 import { GlassCard, CardHeader } from "@/components/ui/primitives";
-import { AudioSettingsPanel } from "@/components/interview/audio-settings";
 import { LiveLevelMeter } from "@/components/interview/voice-controls";
 import { CameraPreview } from "@/components/interview/parts";
 import { useDemoStore } from "@/lib/demo/store";
 import { useCandidateFlow } from "@/lib/data/candidate-flow";
 import { useFlowGate } from "@/components/candidate/flow-gate";
 import { isApiMode } from "@/lib/config/environment";
+import { useSyncAdminVoiceSettings } from "@/hooks/speech/use-audio-settings";
 import { useMicrophone } from "@/hooks/speech/use-microphone";
 import { useTextToSpeech, VOICE_SAMPLE } from "@/hooks/speech/use-text-to-speech";
 import { useSpeechRecognition } from "@/hooks/speech/use-speech-recognition";
@@ -53,6 +53,7 @@ function Equipment() {
   const router = useRouter();
   const f = useCandidateFlow();
   const updateFlow = useDemoStore((s) => s.updateFlow);
+  useSyncAdminVoiceSettings(true);
   const mic = useMicrophone();
   const tts = useTextToSpeech();
   const stt = useSpeechRecognition();
@@ -267,7 +268,7 @@ function Equipment() {
               {voiceHeard && <Button variant="secondary" disabled={voiceTesting || recording || sttCheck === "checking"} onClick={() => void testVoice()}><RotateCcw />Replay sample</Button>}
               {voiceTesting && <Button variant="ghost" onClick={stopVoice}><Square />Stop voice</Button>}
             </div>
-            <p className="mt-3 text-xs text-fg-muted">{!tts.supported ? "This browser can't play synthesized speech. Questions will be shown as text." : tts.voice ? `Voice: ${tts.voice.name}${tts.voice.likelyFemale ? "" : " (no clearly female voice found on this device — change it in audio settings)"}` : "Loading voices…"}</p>
+            <p className="mt-3 text-xs text-fg-muted">{!tts.supported ? "This browser can't play synthesized speech. Questions will be shown as text." : tts.voice ? `Voice: ${tts.voice.name}` : "Loading voices…"}</p>
           </GlassCard>
 
           {/* Camera (optional) */}
@@ -299,11 +300,6 @@ function Equipment() {
               {sttCheck === "checking" && <Button size="sm" variant="ghost" className="mt-3" onClick={cancelSpeechCheck}>Cancel speech check</Button>}
             </GlassCard>
           )}
-
-          <GlassCard className="p-5">
-            <p className="mb-4 text-sm font-semibold">Audio settings</p>
-            <AudioSettingsPanel voices={tts.voices} voice={tts.voice} onTestVoice={(t) => void testVoice(t)} testDisabled={voiceTesting || recording || sttCheck === "checking"} settingsLocked={recording || sttCheck === "checking"} devices={mic.devices} support={mic.support} applied={mic.applied} micActive={mic.status === "active"} onSelectDevice={(id) => { if (!speechBusy.current && !recorder.current) void mic.selectDevice(id); }} />
-          </GlassCard>
 
           <button type="button" onClick={() => { setDemoMode(true); toast.info(isApiMode ? "Continuing without a microphone." : "Demo preview enabled.", { description: isApiMode ? "You'll type your answers instead." : "Simulated — no microphone was tested." }); }} className="w-full rounded-xl border border-dashed border-indigo-400/30 p-3 text-left text-xs text-indigo-700 transition-colors hover:bg-indigo-400/[0.05] dark:text-indigo-200">
             {isApiMode ? (
