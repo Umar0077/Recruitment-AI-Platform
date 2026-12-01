@@ -18,9 +18,9 @@ describe("scoped candidate application access probes (no database)", () => {
     db.application.findFirst.mockResolvedValue({ id: "fictional-application" });
     db.recruitmentEvent.findMany.mockResolvedValue([]); db.hrRemark.findMany.mockResolvedValue([]);
   });
-  it("loads timeline rows after a scoped id-only access check", async () => {
+  it("loads timeline rows after a scoped identity and deletion-state check", async () => {
     expect(await service.timeline("fictional-application", actor)).toEqual({ events: [], remarks: [] });
-    expect(db.application.findFirst).toHaveBeenCalledWith({ where: { id: "fictional-application", assignedRecruiterId: actor.id }, select: { id: true } });
+    expect(db.application.findFirst).toHaveBeenCalledWith({ where: { id: "fictional-application", assignedRecruiterId: actor.id }, select: { id: true, candidate: { select: { deletedAt: true } } } });
     expect(db.recruitmentEvent.findMany).toHaveBeenCalledTimes(1);
   });
   it.each(["timeline", "status", "remark", "assignment"])("refuses out-of-scope %s before reading details or mutating", async action => {

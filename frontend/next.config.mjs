@@ -6,13 +6,15 @@ if ((process.env.INTERVIEWOS_RECORDING_LAB === "1" || process.env.INTERVIEWOS_UI
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Separate output avoids dev/build cache collisions with the real-applicant frontend.
-  distDir: process.env.INTERVIEWOS_RECORDING_LAB === "1" && process.env.NODE_ENV !== "production" ? ".next-recording-lab" : process.env.INTERVIEWOS_UI_PREVIEW === "1" ? ".next-ui-preview" : process.env.NODE_ENV === "production" ? ".next-production" : ".next",
+  distDir: process.env.INTERVIEWOS_QA_PRODUCTION === "1" ? ".next-qa-production" : process.env.INTERVIEWOS_RECORDING_LAB === "1" && process.env.NODE_ENV !== "production" ? ".next-recording-lab" : process.env.INTERVIEWOS_UI_PREVIEW === "1" ? ".next-ui-preview" : process.env.NODE_ENV === "production" ? ".next-production" : ".next",
   reactStrictMode: true,
   poweredByHeader: false,
   // Hide the floating Next.js development indicator (the "N" badge).
   devIndicators: false,
-  // A package-lock.json in a parent folder confuses root detection; pin it to this project.
-  outputFileTracingRoot: dirname(fileURLToPath(import.meta.url)),
+  // The shared staff password policy lives in backend/. Both bundlers need the
+  // repository root; the frontend directory alone excludes that contract.
+  outputFileTracingRoot: dirname(dirname(fileURLToPath(import.meta.url))),
+  turbopack: { root: dirname(dirname(fileURLToPath(import.meta.url))) },
   experimental: {
     optimizePackageImports: [
       "lucide-react",

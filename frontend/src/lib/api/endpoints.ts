@@ -190,7 +190,7 @@ export const api = {
 
   users: {
     assignees: (o: Opt = {}) => data(apiRequest<AssignableStaff[]>("/users/assignees", o)),
-    list: (q: { page?: number; limit?: number; search?: string; role?: RoleCode; status?: StaffUser["status"]; includeDeleted?: boolean } = {}, o: Opt = {}) =>
+    list: (q: { page?: number; limit?: number; search?: string; role?: RoleCode; status?: StaffUser["status"]; includeDeleted?: boolean; staffOnly?: boolean } = {}, o: Opt = {}) =>
       page(apiRequest<StaffUser[]>("/users", { query: { ...q }, ...o })),
     detail: (userId: string, o: Opt = {}) => data(apiRequest<StaffUser & { applications?: unknown[]; historySummary?: UserDeletionPreview["counts"] | null }>(`/users/${id(userId)}`, o)),
     create: (body: {

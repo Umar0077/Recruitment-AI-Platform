@@ -8,6 +8,7 @@ import { PERMISSIONS } from "../../common/constants/permissions";
 import { Ctx, type RequestContext } from "../../common/http";
 import { conflict, notFound, unprocessable } from "../../common/errors";
 import { AuditService } from "../audit/audit.module";
+import type { Prisma } from "@prisma/client";
 
 class DraftQuestionDto {
   @ApiProperty({ example: "FE-001" }) @IsString() @Matches(/^[A-Z]{2,5}-\d{3}$/) code!: string;
@@ -47,8 +48,10 @@ export class QuestionSetsService {
     this.assertUnique(dto);
     const set = await this.prisma.questionSet.findUnique({ where: { code: setCode }, include: { versions: { orderBy: { version: "desc" }, take: 1 } } });
     if (!set) throw notFound("Question set");
-    const next = (set.versions[0]?.version ?? 0) + 1;
     return this.prisma.$transaction(async (tx) => {
+      await this.lockSet(tx, set.id);
+      const latest = await tx.questionSetVersion.findFirst({ where: { questionSetId: set.id }, orderBy: { version: "desc" } });
+      const next = (latest?.version ?? 0) + 1;
       const v = await tx.questionSetVersion.create({
         data: {
           questionSetId: set.id,
@@ -69,8 +72,10 @@ export class QuestionSetsService {
     this.assertUnique(dto);
     const v = await this.prisma.questionSetVersion.findUnique({ where: { versionCode } });
     if (!v) throw notFound("Question set version");
-    if (v.status !== "DRAFT") throw conflict("CONFLICT", "Published versions are immutable. Create a new draft instead.");
     return this.prisma.$transaction(async (tx) => {
+      await this.lockSet(tx, v.questionSetId);
+      const current = await tx.questionSetVersion.findUniqueOrThrow({ where: { id: v.id } });
+      if (current.status !== "DRAFT") throw conflict("CONFLICT", "Published versions are immutable. Create a new draft instead.");
       await tx.question.deleteMany({ where: { versionId: v.id } });
       const updated = await tx.questionSetVersion.update({
         where: { id: v.id },
@@ -84,11 +89,13 @@ export class QuestionSetsService {
 
   /** Publishes a draft and makes it the active version. Existing interviews keep their original version. */
   async publish(versionCode: string, ctx: RequestContext) {
-    const v = await this.prisma.questionSetVersion.findUnique({ where: { versionCode }, include: { questions: true, questionSet: true } });
-    if (!v) throw notFound("Question set version");
-    if (v.status !== "DRAFT") throw conflict("CONFLICT", `Version ${versionCode} is already ${v.status.toLowerCase()}.`);
-    if (!v.questions.length) throw unprocessable("VALIDATION_FAILED", "A version needs at least one question.");
+    const identity = await this.prisma.questionSetVersion.findUnique({ where: { versionCode } });
+    if (!identity) throw notFound("Question set version");
     return this.prisma.$transaction(async (tx) => {
+      await this.lockSet(tx, identity.questionSetId);
+      const v = await tx.questionSetVersion.findUniqueOrThrow({ where: { id: identity.id }, include: { questions: true, questionSet: true } });
+      if (v.status !== "DRAFT") throw conflict("CONFLICT", `Version ${versionCode} is already ${v.status.toLowerCase()}.`);
+      if (!v.questions.length) throw unprocessable("VALIDATION_FAILED", "A version needs at least one question.");
       if (v.questionSet.activeVersionId) {
         await tx.questionSetVersion.update({ where: { id: v.questionSet.activeVersionId }, data: { status: "RETIRED" } });
       }
@@ -106,6 +113,11 @@ export class QuestionSetsService {
   private assertUnique(dto: DraftVersionDto) {
     const codes = new Set(dto.questions.map((q) => q.code));
     if (codes.size !== dto.questions.length) throw unprocessable("VALIDATION_FAILED", "Question codes must be unique within a version.");
+  }
+
+  /** Serialize draft edits, version allocation and publication across API processes. */
+  private async lockSet(tx: PrismaService | Prisma.TransactionClient, setId: string) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`question-set:${setId}`}, 0))`;
   }
 }
 

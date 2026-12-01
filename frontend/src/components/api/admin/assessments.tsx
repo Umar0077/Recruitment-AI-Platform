@@ -59,9 +59,9 @@ export function ApiAssessmentsList() {
       ) : rows.length === 0 ? (
         <GlassCard className="mt-6"><EmptyState icon={<ClipboardCheck />} title="No reports generated" description="Assessments appear here once candidates submit their interviews." /></GlassCard>
       ) : (
-        <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {rows.map((i) => (
-            <Link key={i.id} href={`/admin/assessments/${i.id}`} data-pointer-surface className="surface group relative flex h-full flex-col rounded-xl p-5 transition-colors hover:border-glow/50">
+            <Link key={i.id} href={`/admin/assessments/${i.id}`} data-pointer-surface className="surface group relative flex h-full min-w-0 flex-col rounded-xl p-5 transition-colors hover:border-glow/50">
               <span className="flex items-center gap-3">
                 <CandidateAvatar name={i.candidate.fullName} size="md" />
                 <span className="min-w-0"><span className="block truncate font-medium">{i.candidate.fullName}</span><span className="block truncate text-xs text-fg-muted">{i.jobRole.title}</span></span>

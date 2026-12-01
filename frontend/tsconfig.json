@@ -15,7 +15,7 @@
     "moduleResolution": "bundler",
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "jsx": "preserve",
+    "jsx": "react-jsx",
     "incremental": true,
     "types": [
       "node",
@@ -43,7 +43,10 @@
     ".next-ui-preview/types/**/*.ts",
     ".next/types/**/*.ts",
     "next-env.d.ts",
-    ".next-production/types/**/*.ts"
+    ".next-production/types/**/*.ts",
+    ".next-recording-lab/dev/types/**/*.ts",
+    ".next-qa-production/types/**/*.ts",
+    ".next-qa-production/dev/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

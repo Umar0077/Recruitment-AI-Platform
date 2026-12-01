@@ -58,7 +58,7 @@ export function ThemeToggle({ className, size = "icon" }: { className?: string; 
 export function ThemeSegmented() {
   const { theme, setTheme, mounted } = useThemeSwitch();
   return (
-    <div role="radiogroup" aria-label="Theme" className="inline-flex rounded-xl border border-subtle bg-overlay/[0.03] p-1">
+    <div role="radiogroup" aria-label="Theme" className="inline-flex max-w-full flex-wrap rounded-xl border border-subtle bg-overlay/[0.03] p-1">
       {THEME_OPTIONS.map((o) => {
         const active = mounted && theme === o.value;
         return (

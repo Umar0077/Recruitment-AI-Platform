@@ -71,7 +71,7 @@ function Overview({ data, provider, range, demo }: { data: UsageOverview; provid
   const selected = data.selected;
   const successRate = selected.requests ? `${Math.round(selected.succeeded / selected.requests * 100)}%` : "—";
   return <>
-    <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-4">
       <MetricCard label="Requests today" value={usageNumber(data.today.requests)} icon={Activity} hint="UTC calendar day" />
       <MetricCard label="Requests this month" value={usageNumber(data.month.requests)} icon={CalendarDays} hint="Current UTC calendar month" />
       <MetricCard label="Known tokens" value={usageNumber(knownTokenTotal(selected))} icon={ArrowDownUp} hint={`${USAGE_RANGE_LABELS[range]} · ${selected.tokenCoverageRequests}/${selected.requests} token breakdowns`} />

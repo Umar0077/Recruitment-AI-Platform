@@ -100,13 +100,13 @@ describe("confirmed-answer persistence and access", () => {
 
 it("assesses only candidate-confirmed text and preserves the external provider privacy gate", async () => {
   const analysis = jest.spyOn(nlp, "analyze");
-  const db = { assessmentReport: { findUniqueOrThrow: jest.fn().mockResolvedValue({ status: "PROCESSING", rubricSnapshot: [{ questionId: "Q1", content: { exampleAnswer: "Fictional reference", expectedConcepts: [] } }], session: { status: "SUBMITTED", questions: [{ id: "question", code: "Q1", textSnapshot: "Fictional question" }], answers: [{ id: "answer", sessionQuestionId: "question", confirmed: true, transcript: input.transcript, originalTranscript: "raw differs", cleanedTranscript: "suggestion differs" }] } }), update: jest.fn() }, lLMRequestUsage: { count: jest.fn().mockResolvedValue(0) } };
+  const db = { assessmentReport: { findUniqueOrThrow: jest.fn().mockResolvedValue({ status: "PROCESSING", rubricSnapshot: [{ questionId: "Q1", rubricId: "rubric", version: 1, content: { exampleAnswer: "Fictional reference", expectedConcepts: [] } }], session: { status: "SUBMITTED", questionSetVersion: { versionCode: "QA-V1" }, questions: [{ id: "question", code: "Q1", textSnapshot: "Fictional question" }], answers: [{ id: "answer", sessionQuestionId: "question", confirmed: true, transcript: input.transcript, originalTranscript: "raw differs", cleanedTranscript: "suggestion differs" }] } }), findUnique: jest.fn().mockResolvedValue({ createdAt: new Date() }), update: jest.fn(), updateMany: jest.fn() }, lLMRequestUsage: { count: jest.fn().mockResolvedValue(0) } };
   const provider = { allowed: jest.fn().mockReturnValue(false), request: jest.fn() };
-  const service = new AssessmentService(db as unknown as PrismaService, provider as unknown as OpenRouterService, {} as ConfigService<EnvironmentVariables, true>);
+  const service = new AssessmentService(db as unknown as PrismaService, provider as unknown as OpenRouterService, { get: () => 2 } as unknown as ConfigService<EnvironmentVariables, true>);
   await service.process("report");
-  expect(analysis).toHaveBeenCalledWith("Q1", input.transcript, "Fictional reference", []);
+  expect(analysis).toHaveBeenCalledWith("Q1", input.transcript, "Fictional question\nFictional reference", []);
   expect(provider.allowed).toHaveBeenCalledWith(false);
   expect(provider.request).not.toHaveBeenCalled();
-  expect(db.assessmentReport.update).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "PENDING", phase: "WAITING_FOR_APPROVED_PROVIDER" }) }));
+  expect(db.assessmentReport.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "FAILED", failureReason: "PROVIDER_CONFIGURATION_REQUIRED" }) }));
   analysis.mockRestore();
 });

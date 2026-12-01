@@ -230,7 +230,7 @@ export class RecordingsService implements OnApplicationBootstrap, OnModuleDestro
     try {
       return await this.db.$transaction(
         async (tx) => {
-          await tx.$queryRaw`SELECT id FROM interview_sessions WHERE id = ${session.id}::uuid FOR UPDATE`;
+          await tx.$queryRaw`SELECT id FROM interview_sessions WHERE id = ${session.id}::uuid FOR NO KEY UPDATE`;
           const currentSession = await tx.interviewSession.findUniqueOrThrow({ where: { id: session.id } });
           if (currentSession.status !== "IN_PROGRESS" || currentSession.expiresAt <= new Date()) {
             throw conflict("CONFLICT", "The interview is no longer active.");
@@ -437,7 +437,9 @@ export class RecordingsService implements OnApplicationBootstrap, OnModuleDestro
   async heartbeat(id: string, user: AuthUser) {
     const recording = await this.recording(id, user, true);
     return this.db.$transaction(async tx => {
-      await tx.$queryRaw`SELECT id FROM interview_sessions WHERE id = ${recording.sessionId}::uuid FOR UPDATE`;
+      // Serialize consent/session writers without blocking the KEY SHARE lock
+      // acquired by event foreign keys while their recording row is locked.
+      await tx.$queryRaw`SELECT id FROM interview_sessions WHERE id = ${recording.sessionId}::uuid FOR NO KEY UPDATE`;
       const consent = await tx.interviewConsent.findFirst({ where: { sessionId: recording.sessionId }, orderBy: [{ consentedAt: "desc" }, { id: "desc" }] });
       requireRecordingConsent(consent, recording.sessionId, recording.candidateId, this.get("RECORDING_POLICY_REFERENCE"), this.get("RECORDING_CAMERA_ENABLED"), recording.consentId ?? "");
       const updated = await tx.interviewRecording.updateMany({ where: { id, status: "RECORDING", deletedAt: null }, data: { updatedAt: new Date() } });

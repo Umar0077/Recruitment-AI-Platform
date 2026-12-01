@@ -7,7 +7,10 @@ import { applyActionCode, confirmPasswordReset, connectAuthEmulator, createUserW
 
 const requireBackend = createRequire(new URL("../../../backend/package.json", import.meta.url));
 const suite = process.env.AUTH_EMULATOR_TESTS === "1" ? describe : describe.skip;
-const PROJECT = "demo-interviewos-auth-tests", HOST = "127.0.0.1:9199";
+// Match the project selected when the local emulator was started. Client Auth
+// requests use its API-key mapping, so projectId alone cannot select a project.
+const PROJECT = process.env.AUTH_EMULATOR_PROJECT_ID || "demo-interviewos-auth-tests", HOST = "127.0.0.1:9199";
+if (!/^demo-[a-z0-9-]+$/.test(PROJECT)) throw new Error("Auth tests require an isolated demo project");
 suite("real Firebase SDKs against isolated Auth Emulator", () => {
   let app, auth, admin, verifier, guard, ConfigService, FirebaseTokenVerifier;
   const savedHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;

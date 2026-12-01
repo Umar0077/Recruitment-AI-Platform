@@ -40,6 +40,7 @@ class UserQueryDto extends PageQueryDto {
   @ApiPropertyOptional({ enum: RoleCode }) @IsOptional() @IsEnum(RoleCode) role?: RoleCode;
   @ApiPropertyOptional({ enum: AccountStatus }) @IsOptional() @IsEnum(AccountStatus) status?: AccountStatus;
   @ApiPropertyOptional() @IsOptional() @Transform(toBool) @IsBoolean() includeDeleted?: boolean;
+  @ApiPropertyOptional() @IsOptional() @Transform(toBool) @IsBoolean() staffOnly?: boolean;
 }
 
 class CreateUserDto {
@@ -156,6 +157,7 @@ export class UsersService {
       ...(q.includeDeleted ? {} : { deletedAt: null }),
       status: q.status,
       ...(q.role ? { roles: { some: { role: { code: q.role } } } } : {}),
+      ...(q.staffOnly ? { AND: [{ roles: { some: { role: { code: { in: ["SUPER_ADMIN", ...STAFF_ROLES] } } } } }] } : {}),
       ...(q.search
         ? {
             OR: [

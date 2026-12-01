@@ -124,12 +124,12 @@ function CandidateFrame({ children }: { children: React.ReactNode }) {
     <div className="app-backdrop relative min-h-dvh">
       <div className="bg-grid bg-grid-fade pointer-events-none absolute inset-0 opacity-40" aria-hidden />
       <header className="relative z-20 border-b border-subtle bg-ink-950/60 backdrop-blur-xl">
-        <div className="container flex h-16 items-center justify-between gap-3">
+        <div className="container flex min-h-16 flex-wrap items-center justify-between gap-3 py-3">
           <AppLogo href="/candidate/interview" size="sm" />
           <div className="flex items-center gap-1.5 sm:gap-2">
             {!isApiMode && <DemoBadge className="hidden sm:inline-flex" />}
             <ThemeToggle size="icon-sm" className="size-9" />
-            <Button variant="ghost" size="sm" onClick={() => setHelp(true)}>
+            <Button variant="ghost" size="sm" aria-label="Technical help" onClick={() => setHelp(true)}>
               <HelpCircle />
               <span className="hidden sm:inline">Help</span>
             </Button>

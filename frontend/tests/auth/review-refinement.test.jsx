@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-const fixture = vi.hoisted(() => ({ permissions: ["interviews:review"], mutate: vi.fn(), recording: vi.fn() }));
+const fixture = vi.hoisted(() => ({ permissions: ["interviews:review"], mutate: vi.fn(), recording: vi.fn(), request: vi.fn() }));
+vi.mock("@/lib/api/client", () => ({ apiRequest: (...args) => fixture.request(...args) ?? Promise.resolve({ data: { recordings: [] } }) }));
 vi.mock("next/navigation", () => ({ useParams: () => ({ id: "fictional-interview" }) }));
 vi.mock("@/lib/auth/auth-provider", () => ({ useAuth: () => ({ profile: { permissions: fixture.permissions } }) }));
 vi.mock("@/lib/data/queries", () => ({
@@ -13,7 +14,16 @@ vi.mock("@/lib/data/queries", () => ({
 vi.mock("@/components/api/admin/common", () => ({ ApiInterviewBadge: () => "Submitted", ApiRecruitmentBadge: () => "Awaiting review", ApiReviewBadge: () => "Awaiting HR Review", ApiRemarkDialog: () => null, ApiStatusDialog: () => null }));
 vi.mock("@/components/api/admin/recording-review", () => ({ RecordingReview: () => { fixture.recording(); return <p>Fictional recording panel</p>; } }));
 import { ApiInterviewReview } from "@/components/api/admin/interview-review";
-afterEach(() => { cleanup(); fixture.permissions = ["interviews:review"]; vi.clearAllMocks(); });
+afterEach(() => { cleanup(); fixture.permissions = ["interviews:review"]; fixture.request.mockReset(); vi.clearAllMocks(); });
+it("reports a failed recording summary and retries without falsely claiming no uploads", async () => {
+  fixture.request.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ data: { recordings: [{ status: "UPLOADED", durationMs: 1000 }] } });
+  const user = userEvent.setup(); render(<ApiInterviewReview />);
+  await screen.findByText("Recording status unavailable.");
+  expect(screen.queryByText("No uploads")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Retry recording status" }));
+  await screen.findByRole("button", { name: "Watch Recording" });
+  expect(screen.queryByRole("button", { name: "Retry recording status" })).toBeNull();
+});
 it("supports keyboard review tabs, one confirmed answer, lazy recordings and preserved unsaved notes", async () => {
   const user = userEvent.setup(); render(<ApiInterviewReview />);
   expect(screen.getAllByRole("tab")).toHaveLength(5); expect(fixture.recording).not.toHaveBeenCalled();

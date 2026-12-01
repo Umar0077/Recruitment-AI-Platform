@@ -185,7 +185,7 @@ export function useNotifications() {
   return useQuery({ queryKey: qk.notifications, queryFn: ({ signal }) => api.notifications.list({ limit: 20 }, { signal }), enabled: ready && staff, refetchInterval: 120_000 });
 }
 export function useUsers(
-  arg: boolean | { page?: number; limit?: number; search?: string; role?: RoleCode; status?: StaffUser["status"]; includeDeleted?: boolean } = {},
+  arg: boolean | { page?: number; limit?: number; search?: string; role?: RoleCode; status?: StaffUser["status"]; includeDeleted?: boolean; staffOnly?: boolean } = {},
   enabledArg = true,
 ) {
   const ready = useReady();

@@ -48,7 +48,7 @@ export default function PrivacyPage() {
             </section>
           ))}
         </div>
-        <Button variant="secondary" className="mt-8" asChild>
+        <Button variant="secondary" className="mt-8 h-auto min-h-10 max-w-full whitespace-normal py-2 text-center" asChild>
           <a href={`mailto:${BRAND.supportEmail}`}><Mail />Questions? Contact the recruitment team</a>
         </Button>
       </main>

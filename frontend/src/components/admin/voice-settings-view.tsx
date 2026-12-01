@@ -228,7 +228,7 @@ export function VoiceSettingsView() {
           description="Controls default browser speech synthesis voice, language, speed, pitch, and volume."
           icon={<Volume2 />}
         />
-        <div className="mt-5 grid gap-5 md:grid-cols-2">
+        <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-2 [&>div]:min-w-0">
           <div className="md:col-span-2">
             <Label>Default Interviewer Voice</Label>
             <Select
@@ -316,7 +316,7 @@ export function VoiceSettingsView() {
           description="Server-side streaming STT parameters. API credentials remain strictly server-side."
           icon={<Sliders />}
         />
-        <div className="mt-5 grid gap-5 md:grid-cols-2">
+        <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-2 [&>div]:min-w-0">
           <div>
             <Label>STT Provider</Label>
             <div className="mt-2 rounded-xl border border-subtle bg-overlay/[0.03] px-3.5 py-2.5 text-sm font-medium text-fg">

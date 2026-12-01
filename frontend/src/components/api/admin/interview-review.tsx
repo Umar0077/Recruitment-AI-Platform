@@ -42,6 +42,8 @@ export function ApiInterviewReview() {
     connectionFailureCount: number;
     latestUploadStatus: string | null;
   } | null>(null);
+  const [recError, setRecError] = useState(false);
+  const [recRetry, setRecRetry] = useState(0);
   const [tab, setTab] = useState(() => {
     if (typeof window === "undefined") return "summary";
     const t = new URLSearchParams(window.location.search).get("tab");
@@ -51,6 +53,8 @@ export function ApiInterviewReview() {
   useEffect(() => {
     if (!canReview || !id) return;
     let active = true;
+    setRecSummary(null);
+    setRecError(false);
     apiRequest<{
       recordings: {
         status: string;
@@ -87,12 +91,12 @@ export function ApiInterviewReview() {
         });
       })
       .catch(() => {
-        if (active) setRecSummary(null);
+        if (active) setRecError(true);
       });
     return () => {
       active = false;
     };
-  }, [canReview, id]);
+  }, [canReview, id, recRetry]);
   const [q, setQ] = useState("");
   const [qFilter, setQFilter] = useState("all");
   const [statusOpen, setStatusOpen] = useState(false);
@@ -153,7 +157,9 @@ export function ApiInterviewReview() {
               <Field
                 label="Video recording"
                 value={
-                  recSummary === null
+                  !canReview ? "Review permission required"
+                    : recError ? "Recording status unavailable."
+                    : recSummary === null
                     ? "Checking…"
                     : recSummary.count === 0
                       ? recSummary.totalSegments > 0
@@ -162,8 +168,9 @@ export function ApiInterviewReview() {
                       : `${recSummary.mediaAvailableCount}/${recSummary.count} playable segment${recSummary.count === 1 ? "" : "s"}${recSummary.partial ? " (partial recovery)" : ""}${recSummary.totalDurationSec ? ` · ${recSummary.totalDurationSec}s` : ""}`
                 }
               />
-              <Field label="Upload status" value={recSummary?.latestUploadStatus ? recSummary.latestUploadStatus.replaceAll("_", " ") : "No uploads"} />
+              <Field label="Upload status" value={!canReview ? "Review permission required" : recError ? "Unavailable" : !recSummary ? "Checking…" : recSummary.latestUploadStatus ? recSummary.latestUploadStatus.replaceAll("_", " ") : "No uploads"} />
             </dl>
+            {recError && <p role="alert" className="mt-4 text-sm">Recording status could not be loaded. <Button variant="secondary" size="sm" onClick={() => setRecRetry(n => n + 1)}>Retry recording status</Button></p>}
 
             {recSummary && (recSummary.totalSegments > 0 || recSummary.cameraStatus) && (
               <div className="mt-6 rounded-xl border border-subtle bg-overlay/[0.02] p-4">

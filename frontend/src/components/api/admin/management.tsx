@@ -57,6 +57,7 @@ export function ApiTeam() {
       limit,
       search: term || undefined,
       role: roleParam,
+      staffOnly: view === "staff" || undefined,
       status: statusFilter === "all" ? undefined : (statusFilter as StaffUser["status"]),
     },
     canManage,
@@ -94,8 +95,7 @@ export function ApiTeam() {
     );
   }
 
-  const all = users.data?.items ?? [];
-  const rows = view === "staff" ? all.filter((u) => u.roles.some((r) => r !== "CANDIDATE")) : all;
+  const rows = users.data?.items ?? [];
 
   const saveRoles = () =>
     editingRoles &&
@@ -508,10 +508,10 @@ export function ApiSettings() {
   return (
     <div>
       <PageHeader title="Settings" description="Your account and display preferences." />
-      <div className="grid gap-6 xl:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 [&>div]:min-w-0 xl:grid-cols-2">
         <GlassCard className="p-6">
           <CardHeader title="Profile" icon={<ShieldCheck />} />
-          <dl className="mt-5 grid gap-5 sm:grid-cols-2">
+          <dl className="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2">
             <Field label="Name" value={account.fullName || "—"} />
             <Field label="Email" value={profile?.email ?? "—"} />
             <Field label="Roles" value={profile?.roles.map((r) => ROLE_LABEL[r]).join(", ") ?? "—"} />
