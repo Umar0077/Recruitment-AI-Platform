@@ -25,6 +25,7 @@ vi.mock("@/lib/api/endpoints", () => ({
   api: {
     interviews: {
       recordConsent: vi.fn().mockResolvedValue({ id: "consent-1" }),
+      getConsent: vi.fn().mockResolvedValue({ id: "consent-1" }),
       withdrawConsent: vi.fn().mockResolvedValue({ withdrawnAt: "2026-11-25T10:00:00Z", requestAlternative: true }),
     },
   },

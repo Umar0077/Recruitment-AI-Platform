@@ -131,7 +131,7 @@ export function AssessmentAnalysis({
             <span>Blocker / reason: {report.failureReason.replaceAll("_", " ")}</span>
             {report.failureReason === "WAITING_FOR_APPROVED_RUBRIC" && (
               <Link className="underline text-brand-cyan" href="/admin/assessments/rubrics">
-                Open Rubric Configuration to approve
+                View published-question baseline configuration
               </Link>
             )}
           </div>

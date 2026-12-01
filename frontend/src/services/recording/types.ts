@@ -43,6 +43,10 @@ export interface RecordingEvent {
 }
 
 export interface RecordingSnapshot {
+  errorCode?: string;
+  httpStatus?: number;
+  requestId?: string;
+  failedRoute?: string;
   state: CaptureState;
   message: string;
   uploadedBytes: number;

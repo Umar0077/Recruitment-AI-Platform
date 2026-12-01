@@ -16,7 +16,7 @@ import { PRACTICE_QUESTION } from "@/lib/demo/questions";
 import type { InterviewStatus } from "@/lib/api/types";
 import type { ApiError } from "@/lib/api/client";
 import { trackOf } from "@/lib/api/labels";
-import { useMyInterview } from "./queries";
+import { useMyInterview, useServerConsent } from "./queries";
 import { useUserProfile } from "@/lib/auth/user-profile";
 
 export interface PreChecks {
@@ -98,6 +98,7 @@ function useApiFlow(): CandidateFlowView {
   const my = useMyInterview();
   const iv = my.current?.interview;
   const app = my.current?.application;
+  const serverConsent = useServerConsent(iv?.id);
   const checks = useSyncExternalStore(
     (cb) => { listeners.add(cb); return () => listeners.delete(cb); },
     () => snapshot(iv?.id),
@@ -114,8 +115,8 @@ function useApiFlow(): CandidateFlowView {
     const started = !!iv && iv.status !== "PENDING";
     return {
       mode: "api",
-      loading: my.isPending,
-      error: (my.error as ApiError | null) ?? null,
+      loading: my.isPending || (!!iv && serverConsent.isPending),
+      error: (my.error as ApiError | null) ?? (serverConsent.error as ApiError | null) ?? null,
       noInterview: !my.isPending && !my.error && !iv,
       candidateName: name,
       firstName: account.firstName,
@@ -124,9 +125,9 @@ function useApiFlow(): CandidateFlowView {
       interviewId: iv?.id,
       applicationId: app?.id,
       interviewStatus: iv?.status,
-      stage: stageFor(iv?.status, checks),
+      stage: stageFor(iv?.status, { ...checks, consent: !!serverConsent.data && !serverConsent.data.withdrawnAt && !serverConsent.data.alternativeRequestedAt }),
       // Once the backend has started the session, consent was recorded there.
-      consent: started || checks.consent,
+      consent: !!serverConsent.data && !serverConsent.data.withdrawnAt && !serverConsent.data.alternativeRequestedAt,
       equipmentChecked: checks.equipmentChecked,
       practiceDone: started || checks.practiceDone,
       answeredCount: iv?.completedQuestions ?? 0,
@@ -140,7 +141,7 @@ function useApiFlow(): CandidateFlowView {
       durationLabel: INTERVIEW_CONFIG.durationLabel,
       update,
     };
-  }, [my.candidate, my.isPending, my.error, iv, app, checks, update, account.firstName]);
+  }, [my.candidate, my.isPending, my.error, iv, app, checks, update, account.firstName, serverConsent.data, serverConsent.isPending, serverConsent.error]);
 }
 
 function useDemoFlow(): CandidateFlowView {

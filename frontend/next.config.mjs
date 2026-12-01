@@ -6,7 +6,7 @@ if ((process.env.INTERVIEWOS_RECORDING_LAB === "1" || process.env.INTERVIEWOS_UI
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Separate output avoids dev/build cache collisions with the real-applicant frontend.
-  distDir: process.env.INTERVIEWOS_RECORDING_LAB === "1" && process.env.NODE_ENV !== "production" ? ".next-recording-lab" : process.env.INTERVIEWOS_UI_PREVIEW === "1" ? ".next-ui-preview" : ".next",
+  distDir: process.env.INTERVIEWOS_RECORDING_LAB === "1" && process.env.NODE_ENV !== "production" ? ".next-recording-lab" : process.env.INTERVIEWOS_UI_PREVIEW === "1" ? ".next-ui-preview" : process.env.NODE_ENV === "production" ? ".next-production" : ".next",
   reactStrictMode: true,
   poweredByHeader: false,
   // Hide the floating Next.js development indicator (the "N" badge).

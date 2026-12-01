@@ -6,7 +6,7 @@ import { Public, RequirePermissions } from "../../common/decorators";
 import { conflict } from "../../common/errors";
 import { RecordingStorage } from "../../integrations/storage/recording-storage";
 import { RecordingsService } from "./recordings.service";
-import { BeginRecordingDto, PartDto, CompleteRecordingDto, RecordingEventDto } from "./recordings.dto";
+import { RecoverRecordingDto, BeginRecordingDto, PartDto, CompleteRecordingDto, RecordingEventDto } from "./recordings.dto";
 
 const MAX_CHUNK_BYTES = 16 * 1024 * 1024;
 
@@ -108,11 +108,15 @@ export class RecordingsController {
     return this.service.complete(id, dto, ctx.user);
   }
 
+  @Post(":id/heartbeat")
+  @RequirePermissions("interviews:take")
+  heartbeat(@Param("id", ParseUUIDPipe) id: string, @Ctx() ctx: RequestContext) { return this.service.heartbeat(id, ctx.user); }
+
   @Post(":id/recover")
   @HttpCode(HttpStatus.OK)
   @RequirePermissions("interviews:take")
-  recover(@Param("id", ParseUUIDPipe) id: string, @Ctx() ctx: RequestContext) {
-    return this.service.recover(id, ctx.user, "candidate_reconnected_recovery");
+  recover(@Param("id", ParseUUIDPipe) id: string, @Body() dto: RecoverRecordingDto, @Ctx() ctx: RequestContext) {
+    return this.service.recover(id, ctx.user, "candidate_reconnected_recovery", dto.clientId);
   }
 
   @Post(":id/events")

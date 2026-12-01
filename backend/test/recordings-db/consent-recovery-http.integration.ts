@@ -12,19 +12,19 @@ import { ConfigModule } from "@nestjs/config";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import { PrismaClient } from "@prisma/client";
 import { LoggerModule } from "nestjs-pino";
-import { validateEnv } from "../../dist/config/env.validation";
-import { configureApp } from "../../dist/bootstrap";
-import { DatabaseModule } from "../../dist/database/prisma.service";
-import { AccessScopeModule } from "../../dist/common/access-scope";
-import { AuditModule } from "../../dist/modules/audit/audit.module";
-import { NotificationsModule } from "../../dist/modules/notifications/notifications.module";
-import { HealthModule } from "../../dist/modules/health/health.module";
-import { InterviewsModule } from "../../dist/modules/interviews/interviews.module";
-import { RecordingsModule } from "../../dist/modules/recordings/recordings.module";
-import { AllExceptionsFilter, ResponseEnvelopeInterceptor } from "../../dist/common/http";
-import { IS_PUBLIC, REQUIRED_PERMISSIONS } from "../../dist/common/decorators";
-import type { AuthUser } from "../../dist/common/auth-user";
-import { ROLE_PERMISSIONS } from "../../dist/common/constants/permissions";
+import { validateEnv } from "../../src/config/env.validation";
+import { configureApp } from "../../src/bootstrap";
+import { DatabaseModule } from "../../src/database/prisma.service";
+import { AccessScopeModule } from "../../src/common/access-scope";
+import { AuditModule } from "../../src/modules/audit/audit.module";
+import { NotificationsModule } from "../../src/modules/notifications/notifications.module";
+import { HealthModule } from "../../src/modules/health/health.module";
+import { InterviewsModule } from "../../src/modules/interviews/interviews.module";
+import { RecordingsModule } from "../../src/modules/recordings/recordings.module";
+import { AllExceptionsFilter, ResponseEnvelopeInterceptor } from "../../src/common/http";
+import { IS_PUBLIC, REQUIRED_PERMISSIONS } from "../../src/common/decorators";
+import type { AuthUser } from "../../src/common/auth-user";
+import { ROLE_PERMISSIONS, type PermissionCode } from "../../src/common/constants/permissions";
 
 async function main() {
   const envRaw = parse(readFileSync(path.resolve(__dirname, "../../.env"), "utf8"));
@@ -88,6 +88,7 @@ async function main() {
     created.sessionId = session.id;
 
     const candidateUser: AuthUser = {
+      firebaseUid: user.firebaseUid, providers: [],
       id: user.id,
       email: user.email,
       displayName: user.displayName,
@@ -96,6 +97,7 @@ async function main() {
       permissions: new Set(["interviews:take"]),
     };
     const staffUser: AuthUser = {
+      firebaseUid: user.firebaseUid, providers: [],
       id: user.id,
       email: "admin-verifier@balitech.com",
       displayName: "Admin Verifier",
@@ -149,7 +151,7 @@ async function main() {
               const headers = req.headers as Record<string, string | undefined>;
               const role = headers["x-test-role"];
               const u = role === "admin" ? staffUser : candidateUser;
-              const required = reflector.getAllAndOverride<string[]>(REQUIRED_PERMISSIONS, [ctx.getHandler(), ctx.getClass()]);
+              const required = reflector.getAllAndOverride<PermissionCode[]>(REQUIRED_PERMISSIONS, [ctx.getHandler(), ctx.getClass()]);
               if (required && !required.every((p) => u.permissions.has(p))) return false;
               req.user = u;
               return true;
@@ -170,7 +172,7 @@ async function main() {
     const policyRes = await fetch(`${base}/recordings/policy`);
     if (policyRes.status !== 200) throw new Error(`policyRes ${policyRes.status}: ${await policyRes.text()}`);
     assert.equal(policyRes.status, 200);
-    const policy = (await policyRes.json()).data;
+    const policy = (await policyRes.json() as { data: { id: string; url: string; status: string; policyReference: string; consentVersion: string; cameraGranted: boolean; screenGranted: boolean; available: boolean; storageDriver: string; chunkIntervalMs: number; segmentIndex: number; recoveredChunks: number; missingChunks: number } }).data;
     assert.equal(policy.available, true);
     assert.equal(policy.storageDriver, "local");
     assert.equal(policy.chunkIntervalMs, 6000);
@@ -190,7 +192,7 @@ async function main() {
       }),
     });
     assert.equal(cRes.status, 200);
-    const consentRow = (await cRes.json()).data;
+    const consentRow = (await cRes.json() as { data: { id: string; url: string; status: string; policyReference: string; consentVersion: string; cameraGranted: boolean; screenGranted: boolean; available: boolean; storageDriver: string; chunkIntervalMs: number; segmentIndex: number; recoveredChunks: number; missingChunks: number } }).data;
     assert.equal(consentRow.cameraGranted, true);
     assert.equal(consentRow.screenGranted, true);
 
@@ -221,7 +223,7 @@ async function main() {
       }),
     });
     assert.equal(begin1Res.status, 201);
-    const seg1 = (await begin1Res.json()).data;
+    const seg1 = (await begin1Res.json() as { data: { id: string; url: string; status: string; policyReference: string; consentVersion: string; cameraGranted: boolean; screenGranted: boolean; available: boolean; storageDriver: string; chunkIntervalMs: number; segmentIndex: number; recoveredChunks: number; missingChunks: number } }).data;
     created.recordingIds.push(seg1.id);
     assert.equal(seg1.segmentIndex, 1);
 
@@ -233,7 +235,7 @@ async function main() {
         body: JSON.stringify({ partNumber, sizeBytes: buf.length }),
       });
       assert.equal(pRes.status, 201);
-      const { url } = (await pRes.json()).data as { url: string };
+      const { url } = (await pRes.json() as { data: { id: string; url: string; status: string; policyReference: string; consentVersion: string; cameraGranted: boolean; screenGranted: boolean; available: boolean; storageDriver: string; chunkIntervalMs: number; segmentIndex: number; recoveredChunks: number; missingChunks: number } }).data as { url: string };
       const badUrl = new URL(url);
       badUrl.searchParams.set("sig", "0".repeat(64));
       const badPut = await fetch(badUrl, { method: "PUT", body: buf });
@@ -251,7 +253,7 @@ async function main() {
     // 5. Simulate crash recovery
     const recRes = await fetch(`${base}/recordings/${seg1.id}/recover`, { method: "POST" });
     assert.equal(recRes.status, 200);
-    const recovered = (await recRes.json()).data;
+    const recovered = (await recRes.json() as { data: { id: string; url: string; status: string; policyReference: string; consentVersion: string; cameraGranted: boolean; screenGranted: boolean; available: boolean; storageDriver: string; chunkIntervalMs: number; segmentIndex: number; recoveredChunks: number; missingChunks: number } }).data;
     assert.equal(recovered.status, "INTERRUPTED_RECOVERED");
     assert.equal(recovered.recoveredChunks, 2);
     assert.equal(recovered.missingChunks, 2);
@@ -274,7 +276,7 @@ async function main() {
       }),
     });
     assert.equal(begin2Res.status, 201);
-    const seg2 = (await begin2Res.json()).data;
+    const seg2 = (await begin2Res.json() as { data: { id: string; url: string; status: string; policyReference: string; consentVersion: string; cameraGranted: boolean; screenGranted: boolean; available: boolean; storageDriver: string; chunkIntervalMs: number; segmentIndex: number; recoveredChunks: number; missingChunks: number } }).data;
     created.recordingIds.push(seg2.id);
     assert.equal(seg2.segmentIndex, 2);
 
@@ -285,7 +287,7 @@ async function main() {
       body: JSON.stringify({ partsCount: 1, durationMs: 6500 }),
     });
     assert.equal(comp2Res.status, 201);
-    assert.equal((await comp2Res.json()).data.status, "UPLOADED");
+    assert.equal((await comp2Res.json() as { data: { id: string; url: string; status: string; policyReference: string; consentVersion: string; cameraGranted: boolean; screenGranted: boolean; available: boolean; storageDriver: string; chunkIntervalMs: number; segmentIndex: number; recoveredChunks: number; missingChunks: number } }).data.status, "UPLOADED");
 
     await db.interviewSession.update({ where: { id: session.id }, data: { status: "SUBMITTED", submittedAt: new Date() } });
 
@@ -298,7 +300,7 @@ async function main() {
     // 8. Admin playback + Range 206 streaming
     const pb1Res = await fetch(`${base}/recordings/${seg1.id}/playback`, { headers: { "x-test-role": "admin" } });
     assert.equal(pb1Res.status, 200);
-    const pb1 = (await pb1Res.json()).data;
+    const pb1 = (await pb1Res.json() as { data: { id: string; url: string; status: string; policyReference: string; consentVersion: string; cameraGranted: boolean; screenGranted: boolean; available: boolean; storageDriver: string; chunkIntervalMs: number; segmentIndex: number; recoveredChunks: number; missingChunks: number } }).data;
     assert.equal(pb1.status, "INTERRUPTED_RECOVERED");
 
     const rangeRes = await fetch(pb1.url, { headers: { Range: "bytes=0-7" } });
@@ -309,7 +311,7 @@ async function main() {
 
     const pb2Res = await fetch(`${base}/recordings/${seg2.id}/playback`, { headers: { "x-test-role": "admin" } });
     assert.equal(pb2Res.status, 200);
-    const pb2 = (await pb2Res.json()).data;
+    const pb2 = (await pb2Res.json() as { data: { id: string; url: string; status: string; policyReference: string; consentVersion: string; cameraGranted: boolean; screenGranted: boolean; available: boolean; storageDriver: string; chunkIntervalMs: number; segmentIndex: number; recoveredChunks: number; missingChunks: number } }).data;
     const full2Res = await fetch(pb2.url);
     assert.equal(full2Res.status, 200);
     assert.equal(await full2Res.text(), "SEGMENT2-FULL-DATA!");

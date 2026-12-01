@@ -72,7 +72,7 @@ function Consent() {
   const recordingAvailable = !!policy?.available;
   const cameraRequired = !hasApiSession ? false : (policy?.cameraEnabled ?? true);
   const requiredConsentChecked = hasApiSession
-    ? interviewAgreed && micAgreed && (!recordingAvailable || (screenAgreed && (!cameraRequired || cameraAgreed)))
+    ? !!policy && policy.available && interviewAgreed && micAgreed && (!recordingAvailable || (screenAgreed && (!cameraRequired || cameraAgreed)))
     : interviewAgreed;
 
   const handleContinue = async () => {
@@ -100,9 +100,9 @@ function Consent() {
         policyReference: policy?.policyReference || "BALITECH-INT-REC-V2",
         consentVersion: policy?.consentVersion || "v2-recording-2026-11",
       });
-      if (typeof window !== "undefined") {
-        sessionStorage.setItem(`ios_consent_${f.interviewId}`, saved.id);
-      }
+      const verified = await api.interviews.getConsent(f.interviewId);
+      if (!verified || verified.id !== saved.id || verified.withdrawnAt || verified.alternativeRequestedAt) throw new Error("Consent could not be verified. Please review and retry.");
+      try { sessionStorage.removeItem(`ios_consent_${f.interviewId}`); } catch { /* browser storage is not authoritative */ }
       f.update({ consent: true });
       toast.success("Consent preferences recorded for this interview.");
       router.push("/candidate/interview/equipment");

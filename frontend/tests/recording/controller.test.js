@@ -2,7 +2,7 @@ import { Blob } from "node:buffer";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { RecordingController, contain } from "@/services/recording/controller";
 import { apiRequest } from "@/lib/api/client";
-vi.mock("@/lib/api/client", () => ({ apiRequest: vi.fn(), ApiError: class extends Error {} }));
+vi.mock("@/lib/api/client", () => ({ apiRequest: vi.fn(), ApiError: class extends Error { constructor(code, message, status) { super(message); this.code=code; this.status=status; } } }));
 let sources, media, canvas, changes, controller, recorderCount;
 const policy = { available: true, policyReference: "fictional-test-policy", retentionDays: 1, cameraEnabled: true, monitoringEnabled: true, screenRequirement: "selected_surface", width: 1280, height: 720, fps: 20, videoBitsPerSecond: 1800000, partBytes: 5 * 1024 * 1024, maxBytes: 20 * 1024 * 1024 };
 function track(kind, surface) { return Object.assign(new EventTarget(), { kind, readyState: "live", getSettings: () => ({ displaySurface: surface }), stop: vi.fn(function () { this.readyState = "ended"; }) }); }
@@ -24,7 +24,7 @@ beforeEach(() => {
   vi.stubGlobal("AudioContext", class { createMediaStreamDestination = node; createDynamicsCompressor = node; createMediaStreamSource = node; createGain = node; resume = vi.fn().mockResolvedValue(); close = vi.fn().mockResolvedValue(); });
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(); vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
   canvas = { captureStream: () => new Stream([track("video")]), getContext: () => ({ fillRect: vi.fn(), fillText: vi.fn(), drawImage: vi.fn() }) };
-  apiRequest.mockImplementation(async path => ({ data: path === "/recordings" ? { id: "fictional-recording", status: "RECORDING" } : path.endsWith("/parts") ? { url: "https://storage.example.test/part" } : { status: "UPLOADED" } }));
+  apiRequest.mockImplementation(async path => ({ data: path.endsWith("/consent") ? { id: "current-consent", policyReference: policy.policyReference, consentVersion: "v2-recording-2026-11", screenGranted: true, cameraGranted: true, microphoneGranted: true, monitoringGranted: true, systemAudioGranted: true } : path === "/recordings" ? { id: "fictional-recording", status: "RECORDING" } : path.endsWith("/parts") ? { url: "https://storage.example.test/part" } : { status: "UPLOADED" } }));
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, headers: new Headers({ ETag: "fictional" }) }));
   controller = new RecordingController("fictional-session", policy, s => changes.push(s), vi.fn());
 });
@@ -97,4 +97,25 @@ it("tracks camera connected/permission state, lastUploadedAt, and detects camera
   await vi.waitFor(() => {
     expect(apiRequest.mock.calls.some(([p, o]) => p.endsWith("/events") && o.body.type === "CAMERA_PERMISSION_REVOKED")).toBe(true);
   });
+});
+
+it("ignores a stale caller/storage consent ID and uses the fresh server record", async () => {
+  sessionStorage.setItem("ios_consent_fictional-session", "withdrawn-consent");
+  await controller.prepare(canvas,false); await controller.enableDevices(canvas); await controller.start(true,{consentId:"withdrawn-consent"});
+  expect(apiRequest.mock.calls.find(([p])=>p==="/recordings")[1].body.consentId).toBe("current-consent");
+});
+it.each([null,{id:"withdrawn",withdrawnAt:"2026-12-01"}])("rejects missing/withdrawn server consent and releases all devices", async consent => {
+  const base=apiRequest.getMockImplementation(); apiRequest.mockImplementation((p,o)=>p.endsWith("/consent")?Promise.resolve({data:consent}):base(p,o));
+  await controller.prepare(canvas,false); await controller.enableDevices(canvas); await controller.start(true);
+  expect(controller.snapshot.state).toBe("FAILED"); expect(controller.snapshot.errorCode).toBe("RECORDING_CONSENT_REQUIRED");
+  expect(recorderCount).toBe(0); expect(sources.every(s=>s.getTracks().every(t=>t.readyState==="ended"))).toBe(true);
+  expect(apiRequest.mock.calls.some(([p])=>p==="/recordings")).toBe(false);
+});
+it("stops capture when the heartbeat reports withdrawn authorization", async () => {
+  vi.useFakeTimers(); const base=apiRequest.getMockImplementation();
+  apiRequest.mockImplementation((p,o)=>p.endsWith("/heartbeat")?Promise.reject(new Error("withdrawn")):base(p,o));
+  await controller.prepare(canvas,false); await controller.enableDevices(canvas); await controller.start(true);
+  await vi.advanceTimersByTimeAsync(10000); await controller.finish();
+  expect(sources.every(s=>s.getTracks().every(t=>t.readyState==="ended"))).toBe(true);
+  expect(controller.snapshot.interrupted).toBe(true);
 });

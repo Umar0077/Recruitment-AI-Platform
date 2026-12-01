@@ -13,6 +13,7 @@ import { AuditService } from "../audit/audit.module";
 import { NotificationsService } from "../notifications/notifications.module";
 import type { InterviewListQueryDto, RecordConsentDto, SaveAnswerDto, WithdrawConsentDto } from "./interviews.dto";
 import { answerTranscripts, transcriptVersions } from "./answer-transcripts";
+import { requireRecordingConsent, RECORDING_CONSENT_VERSION } from "../recordings/consent";
 import { assignInitial } from "./initial-assignment";
 
 type Tx = Prisma.TransactionClient;
@@ -214,17 +215,21 @@ export class InterviewsService {
     if (!dto.interviewConsent) {
       throw unprocessable("VALIDATION_FAILED", "Interview processing consent is required to proceed with an AI interview.");
     }
+    if (dto.policyReference !== this.config.get("RECORDING_POLICY_REFERENCE", { infer: true }) || dto.consentVersion !== RECORDING_CONSENT_VERSION) throw conflict("RECORDING_POLICY_CHANGED", "The recording policy changed. Reload and review the current disclosure.");
     const saved = await this.prisma.$transaction(async (tx) => {
       const s = await this.lockOwned(tx, id, ctx.user);
       if (await this.expireIfDue(tx, s)) throw new AppError("INTERVIEW_EXPIRED", "The completion window for this interview has closed.", HttpStatus.GONE);
       if (!OPEN.includes(s.status)) {
         throw conflict("INTERVIEW_NOT_ACTIVE", "Consent cannot be updated after the interview is completed or closed.");
       }
+      const previousConsent = await tx.interviewConsent.findFirst({ where: { sessionId: id }, orderBy: { consentedAt: "desc" } });
+      const consentedAt = new Date(Math.max(Date.now(), (previousConsent?.consentedAt.getTime() ?? 0) + 1));
       const consent = await tx.interviewConsent.create({
         data: {
           sessionId: id,
           candidateId: ctx.user.candidateId!,
           consentVersion: dto.consentVersion,
+          consentedAt,
           policyReference: dto.policyReference,
           cameraGranted: dto.cameraConsent,
           microphoneGranted: dto.microphoneConsent,
@@ -313,6 +318,10 @@ export class InterviewsService {
       if (s.status === "COMPLETED" || s.status === "SUBMITTED") throw conflict("INTERVIEW_NOT_ACTIVE", "This interview has already been completed.");
       if (s.status === "EXPIRED" || s.status === "CANCELLED") throw conflict("INTERVIEW_NOT_ACTIVE", `This interview is ${s.status.toLowerCase()}.`);
       const now = new Date();
+      if (this.config.get("RECORDING_ENABLED", { infer: true }) && this.config.get("RECORDING_UPLOAD_ENABLED", { infer: true })) {
+        const latest = await tx.interviewConsent.findFirst({ where: { sessionId: id }, orderBy: [{ consentedAt: "desc" }, { id: "desc" }] });
+        requireRecordingConsent(latest, id, ctx.user.candidateId!, this.config.get("RECORDING_POLICY_REFERENCE", { infer: true }), this.config.get("RECORDING_CAMERA_ENABLED", { infer: true }));
+      }
       if (s.status === "IN_PROGRESS") return "ok" as const; // repeated Start/Resume clicks: no new events
       if (s.status === "PENDING") {
         if (!consent) throw unprocessable("VALIDATION_FAILED", "Consent is required before the interview can start.", { consentRequired: true });
@@ -425,7 +434,7 @@ export class InterviewsService {
       if (s.status === "SUBMITTED") return "already" as const;
       if (await this.expireIfDue(tx, s)) return "expired" as const;
       const [total, answered] = await Promise.all([tx.interviewSessionQuestion.count({ where: { sessionId: id } }), tx.interviewAnswer.count({ where: { sessionId: id, confirmed: true } })]);
-      if (answered < total) throw unprocessable("INTERVIEW_INCOMPLETE", `All ${total} questions must be answered before submitting (${answered} confirmed).`);
+      if (!total || answered !== total) throw unprocessable("INTERVIEW_INCOMPLETE", `All ${total} questions must be answered before submitting (${answered} confirmed).`);
       if (s.status !== "COMPLETED" && s.status !== "IN_PROGRESS") throw conflict("INTERVIEW_NOT_ACTIVE", `This interview is ${s.status.toLowerCase()}.`);
 
       const now = new Date();

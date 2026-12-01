@@ -39,7 +39,7 @@ export class EnvironmentVariables {
   @IsString() OPENROUTER_APP_NAME = "InterviewOS";
   @IsBoolean() @Transform(toBool) AI_ASSESSMENT_ENABLED = true;
   @IsIn(["synthetic_test_only", "approved_production", "disabled"]) AI_ASSESSMENT_MODE = "synthetic_test_only";
-  /** Approval must name the exact model, plus an external review reference. Free endpoints remain synthetic-only. */
+  /** Production authorization names the exact model. Paid endpoints additionally require an approval reference. */
   @IsString() AI_APPROVED_MODEL = "";
   @IsString() AI_PROVIDER_APPROVAL_REFERENCE = "";
   @IsInt() @Min(1) @Max(10000) @Transform(({ value }) => Number(value)) AI_MAX_REQUESTS_PER_DAY = 40;

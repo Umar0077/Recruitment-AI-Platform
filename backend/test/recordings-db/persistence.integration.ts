@@ -42,7 +42,13 @@ async function main() {
       const storage = { configured: true, ready: async () => true, begin: async () => "fictional-upload", partUrl: async () => "https://storage.example.test/part", parts: async () => [{ partNumber: 1, size: 100, etag: "fictional" }], complete: async () => { object = { size: 100, type: "video/webm" }; }, head: async () => object, playback: async () => "https://storage.example.test/signed", abort: async () => {}, remove: async () => { object = null; } } as unknown as RecordingStorage;
       const service = new RecordingsService(adapter, config, storage, new AccessScope(config), new AuditService(adapter));
       phase = "consent, ownership and idempotent initiation";
-      const input = { sessionId: session.id, clientId: randomUUID(), consent: true, policyReference: config.get("RECORDING_POLICY_REFERENCE", { infer: true }), cameraConsent: true, monitoringConsent: true, systemAudioConsent: false, displaySurface: "browser", contentType: "video/webm" };
+      const consent = await tx.interviewConsent.create({ data: { sessionId: session.id, candidateId: candidate.id, consentVersion: "v2-recording-2026-11", policyReference: config.get("RECORDING_POLICY_REFERENCE", { infer: true }), screenGranted: true, microphoneGranted: true, cameraGranted: true, monitoringGranted: true } });
+      const input = { consentId: consent.id, sessionId: session.id, clientId: randomUUID(), consent: true, policyReference: config.get("RECORDING_POLICY_REFERENCE", { infer: true }), cameraConsent: true, monitoringConsent: true, systemAudioConsent: false, displaySurface: "browser", contentType: "video/webm" };
+      await assert.rejects(service.begin({ ...input, consentId: undefined }, owner));
+      await assert.rejects(service.begin({ ...input, consentId: randomUUID() }, owner));
+      await tx.interviewConsent.update({ where: { id: consent.id }, data: { withdrawnAt: new Date() } });
+      await assert.rejects(service.begin(input, owner));
+      await tx.interviewConsent.update({ where: { id: consent.id }, data: { withdrawnAt: null } });
       const first = await service.begin(input, owner); savedId = first.id; assert.equal((await service.begin(input, owner)).id, first.id);
       await assert.rejects(service.list(session.id, { ...owner, candidateId: randomUUID() }));
       phase = "part, event and completion persistence";

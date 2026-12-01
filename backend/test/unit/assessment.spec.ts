@@ -103,13 +103,25 @@ describe("output validation and policy", () => {
     expect(mixed.questionsRequiringHumanReview).toBe(1);
   });
   it.each(["FE-001", "FE-002", "FE-003", "FE-004", "CSR-001", "CSR-002", "CSR-003", "CSR-004"])("prepares valid draft %s", code => expect(() => validateSchema(draftFor(code), RUBRIC_SCHEMA)).not.toThrow());
-  it("blocks personal data on free model even with a production toggle", () => {
+  it("requires explicit production authorization and exact model selection", () => {
     const config = new EnvironmentVariables();
     expect(providerAllowed(config, true)).toBe(true); expect(providerAllowed(config, false)).toBe(false);
     config.AI_ASSESSMENT_MODE = "approved_production"; config.AI_APPROVED_MODEL = config.OPENROUTER_MODEL; config.AI_PROVIDER_APPROVAL_REFERENCE = "approval-123";
-    expect(providerAllowed(config, false)).toBe(false);
+    expect(providerAllowed(config, false)).toBe(true);
     config.OPENROUTER_MODEL = config.AI_APPROVED_MODEL = "approved/model"; expect(providerAllowed(config, false)).toBe(true);
     config.AI_ASSESSMENT_MODE = "disabled"; expect(providerAllowed(config, true)).toBe(false);
   });
   it("respects Retry-After dates and seconds", () => { expect(retryTime("120", 0, 1000).getTime()).toBe(121000); expect(retryTime(new Date(200000).toUTCString(), 0, 1000).getTime()).toBe(200000); });
+});
+
+
+describe("published question baseline", () => {
+  const baseline = { exampleAnswer: "", expectedConcepts: [], acceptableAlternatives: [], requiredKnowledge: [], factualInaccuracies: [], compliance: [], criteria: ["Describe your campaign experience."] };
+  it("permits a baseline without inventing reference answers", () => expect(() => validateSchema(baseline, RUBRIC_SCHEMA)).not.toThrow());
+  it("rejects objective accuracy when the baseline has no factual reference", () => {
+    const value = valid(); value.questions[0].objectivelyAssessable = true; value.questions[0].accuracyScore = 90; value.questions[0].accuracyStatus = "verified_accurate";
+    expect(() => validateFindings(value, [{ questionId: "q", answer: "I listen carefully.", rubric: { content: baseline } }])).toThrow("NO_OBJECTIVE_REFERENCE");
+  });
+  it("does not convert NLP word count into completeness", () => expect(computeOverallAnalysis({ status: "FAILED", generatedAt: null, totalQuestions: 4, nlp: [analyze("q", "one two three", "actual question", [])] }).overallCompletenessPercentage).toBeNull());
+  it("rejects inconsistent relevance labels and scores", () => { const value = valid(); value.questions[0].relevanceScore = 4; expect(() => validateFindings(value, [{questionId:"q",answer:"I listen carefully."}])).toThrow("INCONSISTENT_RELEVANCE"); });
 });

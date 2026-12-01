@@ -91,6 +91,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     }
 
     // Database validation errors can embed query arguments (including credential hashes).
+    if (code.startsWith("RECORDING_")) this.logger.warn({ code, status, requestId: req.id, route: req.route?.path, method: req.method }, "Recording request rejected");
     // Record only diagnostic categories, never raw exception bodies or stack strings.
     if (status >= 500) this.logger.error({ errorType: exception instanceof Error ? exception.name : "UnknownError", databaseCode: exception instanceof Prisma.PrismaClientKnownRequestError ? exception.code : undefined, requestId: req.id }, "Unhandled error");
     res.status(status).json({ success: false, error: { code, message, ...(details !== undefined ? { details } : {}) }, meta: { requestId: req.id } });

@@ -1,6 +1,7 @@
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 import { describe, it, expect, vi, afterEach } from "vitest";
-import AdminSecurity, { validateAdminPassword } from "@/app/admin/settings/security/page";
+import AdminSecurity from "@/app/admin/settings/security/page";
+import { validateAdminPassword } from "@/lib/auth/admin-password";
 
 vi.mock("@/lib/auth/use-access-gate", () => ({
   useAccessGate: () => true,

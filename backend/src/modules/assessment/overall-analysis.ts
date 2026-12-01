@@ -111,9 +111,7 @@ export function computeOverallAnalysis(input: {
   }
 
   const nlpRows = input.nlp ?? [];
-  const overallCompletenessPercentage = nlpRows.length
-    ? Math.round(nlpRows.reduce((sum, row) => sum + completenessToPercent(row.completeness), 0) / nlpRows.length)
-    : null;
+  const overallCompletenessPercentage = null; // Word count is not contextual completeness.
   const limitations = [...new Set(nlpRows.flatMap((row) => row.limitations ?? []))];
 
   return {

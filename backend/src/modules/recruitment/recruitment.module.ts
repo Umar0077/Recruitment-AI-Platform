@@ -162,7 +162,7 @@ const NOT_GENERATED = "Assessment observations support human review. Similarity 
 @ApiTags("assessments")
 @ApiBearerAuth()
 @Controller("assessments")
-class AssessmentsController {
+export class AssessmentsController {
   constructor(private readonly prisma: PrismaService, private readonly scope: AccessScope) {}
 
   @Get()

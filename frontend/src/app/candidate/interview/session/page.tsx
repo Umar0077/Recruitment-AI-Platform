@@ -179,11 +179,11 @@ function ApiSessionLoader() {
   // Decide ONCE, from the status when this page loads: PENDING (with consent) → start, INTERRUPTED → resume.
   // Later changes (e.g. the candidate pressing Exit, which pauses the session) must not trigger a resume.
   useEffect(() => {
-    if (decided.current || !f.interviewId || !status) return;
+    if (decided.current || f.loading || f.error || !f.interviewId || !status || (status === "PENDING" && !f.consent)) return;
     decided.current = true;
     if (status === "INTERRUPTED") start.mutate({ consent: false, resume: true });
     else if (status === "PENDING" && f.consent) start.mutate({ consent: true });
-  }, [status, f.consent, f.interviewId, start]);
+  }, [status, f.consent, f.interviewId, f.loading, f.error, start]);
 
   useEffect(() => {
     if (status === "COMPLETED" && !running.current) router.replace("/candidate/interview/complete");

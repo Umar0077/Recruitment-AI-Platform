@@ -133,7 +133,7 @@ export class AssessmentAdminController {
     });
     if (!session) throw new NotFoundException("Submitted active interview not found");
     const existing = await this.db.assessmentReport.findFirst({ where: { sessionId }, orderBy: { version: "desc" } });
-    const target = existing ?? await this.db.assessmentReport.create({ data: { sessionId, version: 1, status: "PENDING", phase: "QUEUED" } });
+    const target = existing ?? await this.db.assessmentReport.upsert({ where: { sessionId_version: { sessionId, version: 1 } }, create: { sessionId, version: 1, status: "PENDING", phase: "QUEUED" }, update: {} });
     await this.db.auditLog.create({ data: { actorUserId: ctx.user.id, action: "assessment.triggered", entityType: "assessment", entityId: target.id } });
     return this.assessment.triggerReport(target.id);
   }
@@ -144,7 +144,7 @@ export class AssessmentAdminController {
       await tx.$queryRaw`SELECT id FROM interview_sessions WHERE id = ${r.sessionId}::uuid FOR UPDATE`;
       const last = await tx.assessmentReport.findFirstOrThrow({ where: { sessionId: r.sessionId }, orderBy: { version: "desc" } });
       if (["PENDING", "PROCESSING"].includes(last.status)) return last;
-      const row = await tx.assessmentReport.create({ data: { sessionId: r.sessionId, version: last.version + 1, status: "PENDING", phase: "QUEUED" } });
+      const row = await tx.assessmentReport.create({ data: { sessionId: r.sessionId, version: last.version + 1, status: "PENDING", phase: "QUEUED", ...(last.rubricSnapshot ? { rubricSnapshot: json(last.rubricSnapshot) } : {}) } });
       await tx.auditLog.create({ data: { actorUserId: ctx.user.id, action: "assessment.reassessment", entityType: "assessment", entityId: row.id, summary: { previous: last.id } } });
       return row;
     });

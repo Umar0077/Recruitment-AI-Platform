@@ -64,3 +64,5 @@ export class RecordingEventDto {
   @IsOptional() @IsIn(CAMERA_STATUSES) cameraStatus?: (typeof CAMERA_STATUSES)[number];
   @IsOptional() @IsIn(CAMERA_PERMISSIONS) cameraPermission?: (typeof CAMERA_PERMISSIONS)[number];
 }
+
+export class RecoverRecordingDto { @IsOptional() @IsUUID() clientId?: string; }

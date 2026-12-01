@@ -59,7 +59,7 @@ export function useProgress(interviewId?: string) {
 
 export function useInterviewDetail(interviewId?: string) {
   const ready = useReady();
-  return useQuery({ queryKey: qk.interview(interviewId ?? ""), queryFn: ({ signal }) => api.interviews.get(interviewId!, { signal }), enabled: ready && !!interviewId });
+  return useQuery({ refetchInterval: 15000, queryKey: qk.interview(interviewId ?? ""), queryFn: ({ signal }) => api.interviews.get(interviewId!, { signal }), enabled: ready && !!interviewId });
 }
 
 function refreshCandidate(qc: QueryClient, interviewId: string) {
@@ -116,11 +116,11 @@ export function useSubmitInterview(interviewId?: string) {
 
 export function useApplications(q: ApplicationQuery) {
   const ready = useReady();
-  return useQuery({ queryKey: qk.applications(q), queryFn: ({ signal }) => api.applications.list(q, { signal }), enabled: ready, placeholderData: keepPreviousData });
+  return useQuery({ refetchInterval: 15000, queryKey: qk.applications(q), queryFn: ({ signal }) => api.applications.list(q, { signal }), enabled: ready, placeholderData: keepPreviousData });
 }
 export function useApplication(id?: string) {
   const ready = useReady();
-  return useQuery({ queryKey: qk.application(id ?? ""), queryFn: ({ signal }) => api.applications.get(id!, { signal }), enabled: ready && !!id });
+  return useQuery({ refetchInterval: 15000, queryKey: qk.application(id ?? ""), queryFn: ({ signal }) => api.applications.get(id!, { signal }), enabled: ready && !!id });
 }
 export function useTimeline(id?: string) {
   const ready = useReady();
@@ -128,11 +128,11 @@ export function useTimeline(id?: string) {
 }
 export function useInterviews(q: InterviewQuery, enabled = true) {
   const ready = useReady();
-  return useQuery({ queryKey: qk.interviews(q), queryFn: ({ signal }) => api.interviews.list(q, { signal }), enabled: ready && enabled, placeholderData: keepPreviousData });
+  return useQuery({ refetchInterval: 15000, queryKey: qk.interviews(q), queryFn: ({ signal }) => api.interviews.list(q, { signal }), enabled: ready && enabled, placeholderData: keepPreviousData });
 }
 export function useAssessments(interviewId?: string) {
   const ready = useReady();
-  return useQuery({ queryKey: qk.assessments(interviewId ?? ""), queryFn: ({ signal }) => api.assessments.forInterview(interviewId!, { signal }), enabled: ready && !!interviewId });
+  return useQuery({ refetchInterval: 15000, queryKey: qk.assessments(interviewId ?? ""), queryFn: ({ signal }) => api.assessments.forInterview(interviewId!, { signal }), enabled: ready && !!interviewId });
 }
 export function useAssessment(reportId?: string) {
   const ready = useReady();
@@ -163,7 +163,7 @@ export function useTriggerAssessment(interviewId?: string) {
 }
 export function usePipelineCounts(q: PipelineFilterQuery = {}) {
   const ready = useReady();
-  return useQuery({ queryKey: qk.pipeline(q), queryFn: ({ signal }) => api.recruitment.pipeline(q, { signal }), enabled: ready });
+  return useQuery({ refetchInterval: 15000, queryKey: qk.pipeline(q), queryFn: ({ signal }) => api.recruitment.pipeline(q, { signal }), enabled: ready });
 }
 export function useOverview(q: { from?: string; to?: string } = {}, enabled = true) {
   const ready = useReady();
@@ -352,4 +352,10 @@ export function useOpenReviewCount() {
   const q: InterviewQuery = { reviewOpen: true, limit: 1 };
   const r = useQuery({ queryKey: qk.interviews(q), queryFn: ({ signal }) => api.interviews.list(q, { signal }), enabled });
   return r.data?.meta.total ?? 0;
+}
+
+/** Consent is always loaded from PostgreSQL, including after refresh or another tab's withdrawal. */
+export function useServerConsent(interviewId?: string) {
+  const ready = useReady();
+  return useQuery({ queryKey: ["interview-consent", interviewId], queryFn: ({ signal }) => api.interviews.getConsent(interviewId!, { signal }), enabled: ready && !!interviewId, staleTime: 0, refetchInterval: 10000 });
 }

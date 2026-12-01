@@ -9,10 +9,11 @@ import { AppError, forbidden, notFound, conflict } from "../../common/errors";
 import type { AuthUser } from "../../common/auth-user";
 import type { EnvironmentVariables } from "../../config/env.validation";
 import { AuditService } from "../audit/audit.module";
+import { requireRecordingConsent, RECORDING_CONSENT_VERSION } from "./consent";
 import { BeginRecordingDto, PartDto, CompleteRecordingDto, RecordingEventDto, TECHNICAL_EVENT_TYPES } from "./recordings.dto";
 
 const PART_BYTES = 5 * 1024 * 1024;
-const CONSENT_VERSION = "v2-recording-2026-11";
+
 const TECHNICAL_EVENTS = new Set<string>(TECHNICAL_EVENT_TYPES);
 
 const select = {
@@ -90,7 +91,7 @@ export class RecordingsService implements OnApplicationBootstrap, OnModuleDestro
         ? null
         : "Recording is unavailable until approved privacy, retention and private storage settings are ready. You may continue the existing interview without recording or request an alternative assessment.",
       policyReference: this.get("RECORDING_POLICY_REFERENCE"),
-      consentVersion: CONSENT_VERSION,
+      consentVersion: RECORDING_CONSENT_VERSION,
       retentionDays: this.get("RECORDING_RETENTION_DAYS"),
       supportEmail: this.get("RECORDING_SUPPORT_EMAIL"),
       screenRequirement: this.get("RECORDING_SCREEN_REQUIREMENT"),
@@ -235,34 +236,29 @@ export class RecordingsService implements OnApplicationBootstrap, OnModuleDestro
             throw conflict("CONFLICT", "The interview is no longer active.");
           }
 
+          if (!dto.consentId) throw new AppError("RECORDING_CONSENT_REQUIRED", "Review recording consent before starting capture.", HttpStatus.CONFLICT);
+          const latest = await tx.interviewConsent.findFirst({ where: { sessionId: session.id }, orderBy: [{ consentedAt: "desc" }, { id: "desc" }] });
+          const consent = requireRecordingConsent(latest, session.id, session.candidateId, policy.policyReference, policy.cameraEnabled, dto.consentId);
+          if ((dto.monitoringConsent && !consent.monitoringGranted) || (dto.cameraConsent && !consent.cameraGranted) || (dto.systemAudioConsent && !consent.systemAudioGranted) || (policy.cameraEnabled && !dto.cameraConsent)) throw forbidden("The requested recording sources do not match your saved consent.");
           const prior = await tx.interviewRecording.findUnique({ where: { clientId: dto.clientId } });
           if (prior) {
-            if (prior.sessionId !== session.id) throw forbidden();
+            if (prior.sessionId !== session.id || prior.consentId !== consent.id) throw forbidden();
             return { id: prior.id, status: prior.status, segmentIndex: prior.segmentIndex ?? 1 };
-          }
-
-          if (dto.consentId) {
-            const consent = await tx.interviewConsent.findUnique({ where: { id: dto.consentId } });
-            if (!consent || consent.sessionId !== session.id || consent.withdrawnAt || !consent.screenGranted) {
-              throw forbidden("Recorded consent record is missing or withdrawn.");
-            }
           }
 
           const existingRows = await tx.interviewRecording.findMany({
             where: { sessionId: session.id },
-            select: { id: true, objectKey: true, uploadId: true, status: true, segmentIndex: true, missingChunks: true },
+            select: { id: true, objectKey: true, uploadId: true, status: true, segmentIndex: true, missingChunks: true, updatedAt: true },
           });
 
           if (existingRows.length >= 20) {
             throw conflict("CONFLICT", "Recording attempt limit reached. Contact support; confirmed answers are preserved.");
           }
 
-          // Automatically recover any interrupted active segments before creating the next segment.
-          for (const open of existingRows) {
-            if (open.status === "RECORDING" || open.status === "UPLOADING") {
-              await this.recoverInsideTx(tx, open, user.id, "resumed_new_segment");
-            }
-          }
+          // An open segment may belong to another live tab. Never finalize it as a side effect of a new request.
+          if (existingRows.some(row => ["RECORDING", "UPLOADING"].includes(row.status))) throw new AppError("RECORDING_ALREADY_ACTIVE", "A recording segment is still open. Return to its tab, or wait for recovery before retrying setup.", HttpStatus.CONFLICT);
+          // Older segments are recovered explicitly before creating another segment.
+
 
           const nextSegmentIndex = existingRows.reduce((max, item) => Math.max(max, item.segmentIndex ?? 1), 0) + 1;
           const id = randomUUID();
@@ -275,7 +271,7 @@ export class RecordingsService implements OnApplicationBootstrap, OnModuleDestro
               id,
               sessionId: session.id,
               candidateId: session.candidateId,
-              consentId: dto.consentId ?? null,
+              consentId: consent.id,
               segmentIndex: nextSegmentIndex,
               recordingType: dto.recordingType ?? (dto.cameraConsent ? "combined_screen_camera" : "screen_only"),
               startedAt: now,
@@ -331,6 +327,8 @@ export class RecordingsService implements OnApplicationBootstrap, OnModuleDestro
         throw conflict("CONFLICT", "Recording upload is no longer open.");
       }
 
+      const consent = r.consentId ? await tx.interviewConsent.findFirst({ where: { sessionId: r.sessionId }, orderBy: { consentedAt: "desc" } }) : null;
+      requireRecordingConsent(consent, r.sessionId, r.candidateId, this.get("RECORDING_POLICY_REFERENCE"), this.get("RECORDING_CAMERA_ENABLED"), r.consentId ?? "");
       const maxBytes = this.get("RECORDING_MAX_MB") * 1024 * 1024;
       if (fixedPartSize) {
         if ((dto.partNumber - 1) * PART_BYTES + dto.sizeBytes > maxBytes) throw forbidden("Recording size limit reached.");
@@ -355,6 +353,8 @@ export class RecordingsService implements OnApplicationBootstrap, OnModuleDestro
     if (!r || r.deletedAt || r.status !== "RECORDING" || r.uploadId !== uploadId || r.retentionUntil <= new Date()) {
       throw conflict("CONFLICT", "Recording upload is not open.");
     }
+    const consent = r.consentId ? await this.db.interviewConsent.findFirst({ where: { sessionId: r.sessionId }, orderBy: { consentedAt: "desc" } }) : null;
+    requireRecordingConsent(consent, r.sessionId, r.candidateId, this.get("RECORDING_POLICY_REFERENCE"), this.get("RECORDING_CAMERA_ENABLED"), r.consentId ?? "");
     try {
       const result = await this.storage.writeLocalPart(id, uploadId, partNumber, declaredSize, exp, sig, bytes);
       await this.db.interviewRecording.update({ where: { id }, data: { lastUploadAt: new Date() } }).catch(() => undefined);
@@ -431,12 +431,25 @@ export class RecordingsService implements OnApplicationBootstrap, OnModuleDestro
     );
   }
 
-  async recover(id: string, user: AuthUser, reason = "unexpected_interruption") {
+  async heartbeat(id: string, user: AuthUser) {
+    const recording = await this.recording(id, user, true);
+    return this.db.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM interview_sessions WHERE id = ${recording.sessionId}::uuid FOR UPDATE`;
+      const consent = await tx.interviewConsent.findFirst({ where: { sessionId: recording.sessionId }, orderBy: [{ consentedAt: "desc" }, { id: "desc" }] });
+      requireRecordingConsent(consent, recording.sessionId, recording.candidateId, this.get("RECORDING_POLICY_REFERENCE"), this.get("RECORDING_CAMERA_ENABLED"), recording.consentId ?? "");
+      const updated = await tx.interviewRecording.updateMany({ where: { id, status: "RECORDING", deletedAt: null }, data: { updatedAt: new Date() } });
+      if (!updated.count) throw conflict("RECORDING_NOT_ACTIVE", "Recording is no longer active. Retry setup.");
+      return { active: true };
+    });
+  }
+
+  async recover(id: string, user: AuthUser, reason = "unexpected_interruption", clientId?: string) {
     await this.recording(id, user, true);
     return this.db.$transaction(
       async (tx) => {
         await tx.$queryRaw`SELECT id FROM interview_recordings WHERE id = ${id}::uuid FOR UPDATE`;
         const r = await tx.interviewRecording.findUniqueOrThrow({ where: { id }, include: { segments: { orderBy: { partNumber: "asc" } } } });
+        if (["RECORDING", "UPLOADING"].includes(r.status) && Date.now() - r.updatedAt.getTime() < 45000 && clientId !== r.clientId) throw new AppError("RECORDING_STILL_ACTIVE", "This recording may still be active in another tab. Close that capture and retry recovery after 45 seconds.", HttpStatus.CONFLICT);
         return this.recoverInsideTx(tx, r, user.id, reason);
       },
       { timeout: 45000 },

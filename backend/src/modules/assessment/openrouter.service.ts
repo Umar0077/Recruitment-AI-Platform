@@ -3,13 +3,14 @@ import { ConfigService } from "@nestjs/config";
 import { PrismaService } from "../../database/prisma.service";
 import type { EnvironmentVariables } from "../../config/env.validation";
 import { usageTelemetry } from "./usage-telemetry";
+import type { Prisma } from "@prisma/client";
 export class ProviderFailure extends Error {
   constructor(public readonly code: string, public readonly retryAt?: Date) { super(code); }
 }
 export function providerAllowed(config: Pick<EnvironmentVariables, "AI_ASSESSMENT_ENABLED" | "AI_ASSESSMENT_MODE" | "OPENROUTER_MODEL" | "AI_APPROVED_MODEL" | "AI_PROVIDER_APPROVAL_REFERENCE">, synthetic: boolean) {
   if (!config.AI_ASSESSMENT_ENABLED || config.AI_ASSESSMENT_MODE === "disabled") return false;
   if (synthetic) return true;
-  return config.AI_ASSESSMENT_MODE === "approved_production" && !config.OPENROUTER_MODEL.endsWith(":free") && config.AI_APPROVED_MODEL === config.OPENROUTER_MODEL && config.AI_PROVIDER_APPROVAL_REFERENCE.trim().length > 0;
+  return config.AI_ASSESSMENT_MODE === "approved_production" && config.AI_APPROVED_MODEL === config.OPENROUTER_MODEL && (config.OPENROUTER_MODEL.endsWith(":free") || config.AI_PROVIDER_APPROVAL_REFERENCE.trim().length > 0);
 }
 export function retryTime(header: string | null, attempt: number, now = Date.now()) {
   const seconds = header === null ? NaN : Number(header);
@@ -24,7 +25,7 @@ export class OpenRouterService {
     return { AI_ASSESSMENT_ENABLED: get("AI_ASSESSMENT_ENABLED"), AI_ASSESSMENT_MODE: get("AI_ASSESSMENT_MODE"), OPENROUTER_MODEL: get("OPENROUTER_MODEL"), AI_APPROVED_MODEL: get("AI_APPROVED_MODEL"), AI_PROVIDER_APPROVAL_REFERENCE: get("AI_PROVIDER_APPROVAL_REFERENCE") };
   }
   allowed(synthetic = false) { return providerAllowed(this.settings, synthetic); }
-  async request(args: { system: string; input: unknown; schema: object; synthetic: boolean; purpose: string; reportId?: string; attempt?: number; validate: (value: unknown) => unknown }) {
+  async request(args: { system: string; input: unknown; schema: object; synthetic: boolean; purpose: string; reportId?: string; attempt?: number; validate: (value: unknown) => unknown; persistValidated?: (tx: Prisma.TransactionClient, value: unknown, requestId: string) => Promise<void> }) {
     if (!this.allowed(args.synthetic)) throw new ProviderFailure("WAITING_FOR_APPROVED_PROVIDER");
     const key = this.config.get("OPENROUTER_API_KEY", { infer: true });
     if (!key) throw new ProviderFailure("PROVIDER_NOT_CONFIGURED");
@@ -67,15 +68,27 @@ export class OpenRouterService {
       const body = await response.json() as { choices?: { finish_reason?: string; message?: { content?: string | null } }[]; error?: unknown };
       telemetry = usageTelemetry(body);
       const rawContent = body.choices?.[0]?.message?.content;
-      if (body.error || body.choices?.[0]?.finish_reason !== "stop" || !rawContent) throw new ProviderFailure("INVALID_OUTPUT");
+      if (body.error) throw new ProviderFailure("PROVIDER_RESPONSE_ERROR", retryTime(null, args.attempt ?? 0));
+      if (body.choices?.[0]?.finish_reason === "length") throw new ProviderFailure("OUTPUT_TRUNCATED", retryTime(null, args.attempt ?? 0));
+      if (body.choices?.[0]?.finish_reason !== "stop" || !rawContent) throw new ProviderFailure("EMPTY_OR_INCOMPLETE_OUTPUT", retryTime(null, args.attempt ?? 0));
       const trimmed = rawContent.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
       const content: unknown = JSON.parse(trimmed);
-      args.validate(content);
-      await this.db.lLMRequestUsage.update({ where: { id: usage.id }, data: { status: "SUCCEEDED", httpStatus, ...telemetry, latencyMs: Date.now() - started, finishedAt: new Date() } });
+      try { args.validate(content); } catch (error) {
+        const code = error instanceof Error && /^(INVALID_OUTPUT|INVALID_QUESTION_IDS|INVALID_EVIDENCE|MISSING_EVIDENCE|UNGROUNDED_SUMMARY|INVALID_ACCURACY_NON_VERIFIABLE|MISSING_OBJECTIVE_ACCURACY_SCORE|INCONSISTENT_RELEVANCE|NO_OBJECTIVE_REFERENCE)$/.test(error.message) ? error.message : "INVALID_OUTPUT";
+        throw new ProviderFailure(code, retryTime(null, args.attempt ?? 0));
+      }
+      const success = { status: "SUCCEEDED", httpStatus, ...telemetry, latencyMs: Date.now() - started, finishedAt: new Date() };
+      if (args.persistValidated) {
+        // A successful usage row and its validated question checkpoint commit together.
+        await this.db.$transaction(async tx => {
+          await args.persistValidated!(tx, content, usage.id);
+          await tx.lLMRequestUsage.update({ where: { id: usage.id }, data: success });
+        });
+      } else await this.db.lLMRequestUsage.update({ where: { id: usage.id }, data: success });
       return content;
     } catch (error) {
       const errorName = error && typeof error === "object" && "name" in error ? String(error.name) : "";
-      const failure = error instanceof ProviderFailure ? error : ["TimeoutError", "AbortError", "TypeError"].includes(errorName) ? new ProviderFailure("PROVIDER_UNAVAILABLE", retryTime(null, args.attempt ?? 0)) : new ProviderFailure("INVALID_OUTPUT");
+      const failure = error instanceof ProviderFailure ? error : ["TimeoutError", "AbortError", "TypeError"].includes(errorName) ? new ProviderFailure("PROVIDER_UNAVAILABLE", retryTime(null, args.attempt ?? 0)) : new ProviderFailure("INVALID_OUTPUT", retryTime(null, args.attempt ?? 0));
       await this.db.lLMRequestUsage.update({ where: { id: usage.id }, data: { status: failure.code, httpStatus, ...telemetry, latencyMs: Date.now() - started, finishedAt: new Date() } });
       throw failure; // Only controlled codes escape; no response bodies, credentials, or transcripts.
     }

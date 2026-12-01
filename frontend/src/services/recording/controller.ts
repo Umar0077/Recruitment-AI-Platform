@@ -1,4 +1,6 @@
 import { ApiError, apiRequest } from "@/lib/api/client";
+import type { InterviewConsentRecord } from "@/lib/api/types";
+import { validRecordingConsent } from "./consent";
 import { RecordingUpload } from "./upload";
 import { SessionMonitor } from "./monitor";
 import { recordingFormat, type RecordingPolicy, type RecordingSnapshot, type RecordingEvent, type CaptureState } from "./types";
@@ -43,6 +45,9 @@ export class RecordingController {
   private recorder?: MediaRecorder;
   private upload?: RecordingUpload;
   private id?: string;
+  private readonly clientId = crypto.randomUUID();
+  private heartbeatTimer?: ReturnType<typeof setInterval>;
+  private heartbeatBusy = false;
   private epoch = 0;
   private starting = false;
   private disposed = false;
@@ -389,15 +394,20 @@ export class RecordingController {
       ) {
         throw new Error("A required recording device is no longer active. Retry setup.");
       }
+      const { data: consent } = await apiRequest<InterviewConsentRecord | null>(`/interviews/${this.sessionId}/consent`);
+      if (!validRecordingConsent(consent, this.policy)) throw new ApiError("RECORDING_CONSENT_REQUIRED", "Review recording consent again before retrying setup. Your confirmed answers are safe.", 409);
+      if ((monitoring && !consent.monitoringGranted) || (this.snapshot.systemAudio && !consent.systemAudioGranted)) throw new ApiError("RECORDING_CONSENT_REQUIRED", "Review consent for the selected recording sources before retrying setup.", 409);
+      // Caller hints and browser storage never authorize capture. Always use the current server record.
+      void options;
       await this.context?.resume();
       const { data } = await apiRequest<{ id: string; status: string; segmentIndex?: number }>("/recordings", {
         method: "POST",
         timeoutMs: 50000,
         body: {
           sessionId: this.sessionId,
-          clientId: crypto.randomUUID(),
+          clientId: this.clientId,
           consent: true,
-          ...(options?.consentId ? { consentId: options.consentId } : {}),
+          consentId: consent.id,
           recordingType: this.policy.cameraEnabled ? "combined_screen_camera" : "screen_only",
           policyReference: this.policy.policyReference,
           cameraConsent: this.policy.cameraEnabled,
@@ -476,7 +486,9 @@ export class RecordingController {
       };
       this.startedAt = Date.now();
       this.recorder.start(1000);
+      if (this.recorder.state !== "recording") throw new Error("The browser recorder did not start. Retry setup.");
       this.set("RECORDING");
+      this.heartbeatTimer = setInterval(() => void this.heartbeat(), 10000);
       this.monitor?.start();
       this.monitor?.record("SCREEN_SHARE_STARTED");
       if (this.snapshot.cameraConnected) {
@@ -490,6 +502,8 @@ export class RecordingController {
         void this.finish().catch(() => undefined);
       }, 4 * 3600000);
     } catch (e) {
+      this.release();
+      this.snapshot = { ...this.snapshot, ...(e instanceof ApiError ? { errorCode: e.code, httpStatus: e.status, requestId: e.requestId, failedRoute: this.id ? `/recordings/${this.id}` : "/recordings or consent preflight" } : {}) };
       this.set(
         "FAILED",
         e instanceof ApiError || e instanceof Error
@@ -500,6 +514,20 @@ export class RecordingController {
     } finally {
       this.starting = false;
     }
+  }
+
+  private async heartbeat() {
+    if (!this.id || this.disposed || this.heartbeatBusy) return;
+    this.heartbeatBusy = true;
+    try { await apiRequest(`/recordings/${this.id}/heartbeat`, { method: "POST", signal: this.abort.signal, timeoutMs: 15000 }); }
+    catch (error) {
+      if (this.disposed) return;
+      this.interruptionReason = error instanceof ApiError ? error.code : "connection_unavailable";
+      this.snapshot = { ...this.snapshot, interrupted: true, interruptionReason: this.interruptionReason };
+      this.stopCapture();
+      this.set("INTERRUPTED", "Recording authorization or connection could not be confirmed. Capture stopped; previously uploaded chunks are preserved. Review consent or retry setup.");
+      void this.finish().catch(() => undefined);
+    } finally { this.heartbeatBusy = false; }
   }
 
   private progress() {
@@ -549,6 +577,7 @@ export class RecordingController {
 
   private stopCapture() {
     clearTimeout(this.limitTimer);
+    clearInterval(this.heartbeatTimer);
     this.monitor?.stop();
     this.duration ||= Math.min(4 * 3600000, Math.max(0, Date.now() - this.startedAt - this.pausedMs - (this.pausedAt ? Date.now() - this.pausedAt : 0)));
     if (this.recorder && this.recorder.state !== "inactive") this.recorder.stop();
@@ -662,8 +691,8 @@ export class RecordingController {
     this.upload?.cancel();
     this.stopCapture();
     this.release();
-    if (this.id) await apiRequest(`/recordings/${this.id}`, { method: "DELETE" });
-    this.set("CANCELLED", "Capture stopped and this incomplete recording was cancelled.");
+    if (this.id) await apiRequest(`/recordings/${this.id}/recover`, { method: "POST", body: { clientId: this.clientId } });
+    this.set("CANCELLED", "Capture stopped. Previously uploaded recording chunks and answers were preserved.");
   }
 
   dispose() {

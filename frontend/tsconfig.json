@@ -40,9 +40,10 @@
     "**/*.ts",
     "**/*.tsx",
     ".next-recording-lab/types/**/*.ts",
+    ".next-ui-preview/types/**/*.ts",
     ".next/types/**/*.ts",
     "next-env.d.ts",
-    ".next-ui-preview/types/**/*.ts"
+    ".next-production/types/**/*.ts"
   ],
   "exclude": [
     "node_modules"

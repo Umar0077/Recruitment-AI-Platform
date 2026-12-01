@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { InterviewOSLoader } from "@/components/ui/interviewos-loader";
 import { Dialog, DialogContent, DialogFooter } from "@/components/ui/overlays";
 import { useFocusedInterview } from "@/hooks/use-focused-interview";
+import { validRecordingConsent } from "@/services/recording/consent";
 import { RecordingController } from "@/services/recording/controller";
 import type { RecordingPolicy, RecordingSnapshot } from "@/services/recording/types";
 
@@ -60,8 +61,8 @@ export function RecordingSession({
   const [error, setError] = useState("");
   const [recoveryNotice, setRecoveryNotice] = useState("");
   const [allowed, setAllowed] = useState(false);
-  const [consent, setConsent] = useState(() => !!(latestConsent && !latestConsent.withdrawnAt && latestConsent.screenGranted));
-  const [monitoring, setMonitoring] = useState(() => !!(latestConsent && !latestConsent.withdrawnAt && latestConsent.monitoringGranted));
+  const [consent, setConsent] = useState(false);
+  const [monitoring, setMonitoring] = useState(false);
   const [systemAudio, setSystemAudio] = useState(false);
   const [snapshot, setSnapshot] = useState<RecordingSnapshot>();
   const [notice, setNotice] = useState(false);
@@ -76,12 +77,10 @@ export function RecordingSession({
   const panel = useRef<HTMLElement>(null);
   const exitLoggedRef = useRef(false);
 
-  const storedConsentId =
-    latestConsent && !latestConsent.withdrawnAt && latestConsent.screenGranted
-      ? latestConsent.id
-      : typeof window !== "undefined"
-        ? sessionStorage.getItem(`ios_consent_${sessionId}`) ?? undefined
-        : undefined;
+  const [serverConsent, setServerConsent] = useState<InterviewConsentRecord | null>(null);
+  const [consentChecked, setConsentChecked] = useState(false);
+  // latestConsent is only a display hint; every setup uses a fresh PostgreSQL-backed read.
+  void latestConsent;
 
   useEffect(() => {
     if (pendingNext) {
@@ -111,11 +110,17 @@ export function RecordingSession({
     let active = true;
     Promise.all([
       apiRequest<RecordingPolicy>("/recordings/policy"),
+      apiRequest<InterviewConsentRecord | null>(`/interviews/${sessionId}/consent`),
       apiRequest<{ recordings: ListedRecording[] }>("/recordings", { query: { sessionId } }),
     ])
-      .then(async ([p, rows]) => {
+      .then(async ([p, verified, rows]) => {
         if (!active) return;
         setPolicy(p.data);
+        setServerConsent(verified.data);
+        setConsentChecked(true);
+        const valid = validRecordingConsent(verified.data, p.data);
+        setConsent(valid);
+        setMonitoring(valid && !!verified.data?.monitoringGranted);
         const list = rows.data.recordings;
         const stale = list.filter((r) => ["RECORDING", "UPLOADING"].includes(r.status));
         if (stale.length > 0) {
@@ -148,7 +153,7 @@ export function RecordingSession({
         }
       })
       .catch(() => {
-        if (active) setError("Recording readiness could not be checked. Retry or continue your interview without recording.");
+        if (active) setError("Recording readiness could not be checked. Retry readiness or request an alternative assessment.");
       });
     return () => {
       active = false;
@@ -173,7 +178,7 @@ export function RecordingSession({
   }, []);
 
   const prepare = () => {
-    if (!policy || !canvas.current || !consent || locked.current) return;
+    if (!policy || !canvas.current || !consent || !validRecordingConsent(serverConsent, policy) || locked.current) return;
     if (!controller.current) controller.current = new RecordingController(sessionId, policy, setSnapshot, () => setNotice(true));
     // No await before this call: browser permission needs the user's click activation.
     void controller.current.prepare(canvas.current, systemAudio);
@@ -211,7 +216,7 @@ export function RecordingSession({
   const reset = async () => {
     const current = controller.current;
     if (current && !["UPLOADED", "INTERRUPTED_RECOVERED"].includes(current.snapshot.state)) {
-      await current.cancel().catch(() => undefined);
+      await current.cancel();
     }
     current?.dispose();
     controller.current = null;
@@ -328,6 +333,8 @@ export function RecordingSession({
         )}
         {policy && !policy.available && <p className="text-sm text-fg-secondary">{policy.reason}</p>}
 
+        {consentChecked && policy?.available && !validRecordingConsent(serverConsent, policy) && <p role="alert">Recording consent must be reviewed again. <a className="underline" href="/candidate/interview/consent">Review consent</a>. Your confirmed answers are preserved.</p>}
+        {snapshot?.errorCode && <p className="text-xs text-fg-muted">{snapshot.errorCode} · HTTP {snapshot.httpStatus ?? "unavailable"} · {snapshot.failedRoute} {snapshot.requestId ? `· Request ${snapshot.requestId}` : ""}</p>}
         {policy?.available && !capturing && !["FINALIZING", "UPLOADING", "UPLOADED"].includes(state ?? "") && (
           <>
             <p className="text-sm text-fg-secondary">
@@ -349,17 +356,17 @@ export function RecordingSession({
 
             {abandoned.length > 0 ? (
               <div className="space-y-2">
-                <p className="text-sm">A previous capture could not be auto-finalized. Clear it before starting a new segment; confirmed answers remain saved.</p>
+                <p className="text-sm">A segment may still be active in another tab. Close capture there, then retry recovery after 45 seconds. Existing media and answers are preserved.</p>
                 <Button
                   loading={busy}
                   onClick={() =>
                     void perform(async () => {
-                      for (const r of abandoned) await apiRequest(`/recordings/${r.id}`, { method: "DELETE" });
+                      for (const r of abandoned) await apiRequest(`/recordings/${r.id}/recover`, { method: "POST" });
                       setAbandoned([]);
                     })
                   }
                 >
-                  Clear incomplete capture
+                  Retry segment recovery
                 </Button>
               </div>
             ) : (
@@ -379,7 +386,7 @@ export function RecordingSession({
                     <input
                       type="checkbox"
                       checked={monitoring}
-                      disabled={preview || state === "SCREEN_READY" || state === "PERMISSION_PENDING"}
+                      disabled={!serverConsent?.monitoringGranted || preview || state === "SCREEN_READY" || state === "PERMISSION_PENDING"}
                       onChange={(e) => setMonitoring(e.target.checked)}
                       className="mt-1"
                     />
@@ -390,14 +397,14 @@ export function RecordingSession({
                   <input
                     type="checkbox"
                     checked={systemAudio}
-                    disabled={preview || state === "SCREEN_READY" || state === "PERMISSION_PENDING"}
+                    disabled={!serverConsent?.systemAudioGranted || preview || state === "SCREEN_READY" || state === "PERMISSION_PENDING"}
                     onChange={(e) => setSystemAudio(e.target.checked)}
                     className="mt-1"
                   />
                   Include audio from the shared source if my browser offers it.
                 </label>
                 {!preview && !state && (
-                  <Button disabled={!consent} onClick={prepare}>
+                  <Button disabled={!consent || !validRecordingConsent(serverConsent, policy)} onClick={prepare}>
                     Start Screen Sharing
                   </Button>
                 )}
@@ -430,7 +437,7 @@ export function RecordingSession({
                 void focus.enter();
                 void perform(async () => {
                   if (!navigator.onLine) throw new Error("Offline");
-                  await controller.current?.start(monitoring, { consentId: storedConsentId });
+                  await controller.current?.start(monitoring);
                   if (controller.current?.snapshot.state === "RECORDING") setAllowed(true);
                 });
               }}
@@ -472,7 +479,7 @@ export function RecordingSession({
           )}
           {state === "FAILED" && (
             <>
-              <Button
+              {snapshot?.recordingId && snapshot.capturedBytes > 0 && <Button
                 loading={busy}
                 onClick={() =>
                   void perform(async () => {
@@ -485,9 +492,9 @@ export function RecordingSession({
                 }
               >
                 Retry saving
-              </Button>
+              </Button>}
               <Button variant="secondary" loading={busy} onClick={() => void perform(reset)}>
-                Cancel capture &amp; retry setup
+                Retry Setup
               </Button>
             </>
           )}

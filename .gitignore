@@ -36,3 +36,5 @@ minio-data/
 infrastructure/recording-lab/runtime/
 database/backups/*
 !database/backups/.gitkeep
+
+frontend/.next-production/

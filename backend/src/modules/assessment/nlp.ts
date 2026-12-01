@@ -42,6 +42,8 @@ export function analyze(questionId: string, answer: string, reference: string, c
   return {
     questionId, nlpVersion: NLP_VERSION, preprocessingVersion: PREPROCESSING_VERSION,
     lexicalSimilarity: cosine(vectors[0], vectors[1]),
+    similarityMethod: "lexical_tfidf_cosine", comparedText: reference,
+    representation: "NFKC lowercase tokens; stop words removed; sorted corpus vocabulary; log TF; smoothed IDF ln((1+N)/(1+df))+1",
     lexicalOverlap: unique.size ? [...unique].filter(t => referenceWords.has(t)).length / unique.size : 0,
     keywordCoverage: referenceWords.size ? [...referenceWords].filter(t => unique.has(t)).length / referenceWords.size : 0,
     semanticSimilarity: null, embeddingModel: null, semanticStatus: "unavailable",

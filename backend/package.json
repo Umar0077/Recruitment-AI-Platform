@@ -2,7 +2,7 @@
   "name": "interviewos-backend",
   "version": "0.1.0",
   "private": true,
-  "description": "InterviewOS backend — NestJS REST API, PostgreSQL (Prisma), Firebase auth, BullMQ workers.",
+  "description": "InterviewOS backend \u00e2\u20ac\u201d NestJS REST API, PostgreSQL (Prisma), Firebase auth, BullMQ workers.",
   "engines": {
     "node": ">=20.11"
   },
@@ -41,7 +41,9 @@
     "recording:lab:setup": "tsx prisma/recording-lab.ts setup",
     "recording:lab:backend": "tsx prisma/recording-lab.ts backend",
     "recording:lab:frontend": "tsx prisma/recording-lab.ts frontend",
-    "test:recordings:live": "node test/recordings-db/lab-http.integration.cjs"
+    "test:recordings:live": "node test/recordings-db/lab-http.integration.cjs",
+    "test:assessment": "jest --config jest.assessment.config.js --runInBand",
+    "ai:backfill": "tsx prisma/backfill-assessments.ts"
   },
   "prisma": {
     "schema": "../database/prisma/schema.prisma",

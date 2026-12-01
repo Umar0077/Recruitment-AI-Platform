@@ -30,9 +30,23 @@ describe("OpenRouter mocked HTTP", () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(update.mock.calls)).not.toContain("test-secret");
   });
-  it.each(["", "not JSON", '{"choices":[]}', JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "invalid JSON" } }] }), JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "{}" } }] }), JSON.stringify({ choices: [{ finish_reason: "length", message: { content: '{"ok":true}' } }] })])("rejects malformed output %s", async body => {
+  it.each(["", "not JSON", JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "invalid JSON" } }] }), JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: "{}" } }] })])("rejects malformed output %s", async body => {
     global.fetch = jest.fn().mockResolvedValue(new Response(body));
     await expect(provider.request(args)).rejects.toMatchObject({ code: "INVALID_OUTPUT" });
+  });
+  it.each([["length", "OUTPUT_TRUNCATED"], ["error", "EMPTY_OR_INCOMPLETE_OUTPUT"]])("records controlled completion failure %s", async (finish, code) => {
+    global.fetch = jest.fn().mockResolvedValue(new Response(JSON.stringify({ choices: [{ finish_reason: finish, message: { content: '{"ok":true}' } }], usage: { completion_tokens: 8000 } })));
+    const persistValidated = jest.fn();
+    await expect(provider.request({ ...args, persistValidated })).rejects.toMatchObject({ code });
+    expect(persistValidated).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: code, outputTokens: 8000 }) }));
+  });
+  it("persists a validated finding with the successful usage row", async () => {
+    global.fetch = jest.fn().mockResolvedValue(new Response(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }] })));
+    const persistValidated = jest.fn().mockResolvedValue(undefined);
+    await provider.request({ ...args, persistValidated });
+    expect(persistValidated).toHaveBeenCalledWith(expect.objectContaining({ lLMRequestUsage: expect.anything() }), { ok: true }, "request-123");
+    expect(update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: "SUCCEEDED" }) }));
   });
   it("maps timeout without leaking errors", async () => {
     global.fetch = jest.fn().mockRejectedValue(new DOMException("timeout with secret", "TimeoutError"));
