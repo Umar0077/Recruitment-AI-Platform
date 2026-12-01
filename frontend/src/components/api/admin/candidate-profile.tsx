@@ -109,7 +109,7 @@ export function ApiCandidateProfile() {
                 <h1 className="break-words text-2xl font-bold sm:text-[28px]">{c.fullName}</h1>
                 <ApiRecruitmentBadge status={a.status} />
                 {c.isSample && <Badge tone="neutral" dot={false}>Sample record</Badge>}
-                {c.deletedAt && <Badge tone="danger" dot={false}>Account anonymized</Badge>}
+                {c.deletedAt && <Badge tone="danger" dot={false}>Deletion pending</Badge>}
               </div>
               <p className="mt-1.5 text-sm text-fg-secondary">{a.jobRole.title} · {TRACK_LABEL[a.jobRole.track]}</p>
               <ul className="mt-3 flex flex-wrap gap-x-5 gap-y-1.5 text-[13px] text-fg-muted">
@@ -217,10 +217,10 @@ export function ApiCandidateProfile() {
                     {c.user.status === "DISABLED" ? <CheckCircle2 className="size-4" /> : <Ban className="size-4" />}
                     {c.user.status === "DISABLED" ? "Activate Portal Access" : "Deactivate Portal Access"}
                   </Button>
-                  <Button variant="danger" size="sm" onClick={() => setDeleteDialogOpen(true)}>
+                  {profile?.permissions.includes("candidates:delete") && <Button variant="danger" size="sm" onClick={() => setDeleteDialogOpen(true)}>
                     <Trash2 className="size-4" />
-                    Delete / Remove Account
-                  </Button>
+                    Permanently Delete User
+                  </Button>}
                 </div>
               )}
             </GlassCard>
@@ -326,7 +326,7 @@ export function ApiCandidateProfile() {
                 {[...remarks].reverse().map((r) => (
                   <li key={r.id} className="rounded-xl border border-subtle bg-overlay/[0.02] p-4">
                     <p className="whitespace-pre-wrap break-words text-sm text-fg">{r.body}</p>
-                    <p className="mt-2 text-xs text-fg-muted">{r.author.displayName ?? r.author.email ?? "Staff member"} · {formatDateTime(r.createdAt)}</p>
+                    <p className="mt-2 text-xs text-fg-muted">{r.author?.displayName ?? r.author?.email ?? "Staff member"} · {formatDateTime(r.createdAt)}</p>
                   </li>
                 ))}
               </ul>

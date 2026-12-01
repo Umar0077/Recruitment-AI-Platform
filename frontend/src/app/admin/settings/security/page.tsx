@@ -1,7 +1,7 @@
 "use client";
 import Link from "@/components/navigation/link";
 import { useRef, useState } from "react";
-import { Eye, EyeOff } from "lucide-react";
+import { PasswordInput } from "@/components/ui/password-input";
 import { useRouter } from "@/components/navigation/provider";
 import { useAuth } from "@/lib/auth/auth-provider";
 import { useAccessGate } from "@/lib/auth/use-access-gate";
@@ -23,15 +23,10 @@ const FIELDS: { label: string; name: FieldKey; autoComplete: string }[] = [
 export default function AdminSecurity() {
   const ready = useAccessGate("admin"), auth = useAuth(), router = useRouter(), lock = useRef(false);
   const [busy, setBusy] = useState(false), [message, setMessage] = useState("");
-  const [visible, setVisible] = useState<Record<FieldKey, boolean>>({
-    currentPassword: false,
-    newPassword: false,
-    confirm: false,
-  });
+
 
   if (!ready) return <p role="status" className="p-10">Loading account security…</p>;
 
-  const toggle = (name: FieldKey) => setVisible((prev) => ({ ...prev, [name]: !prev[name] }));
 
   return (
     <main className="mx-auto max-w-xl px-5 py-14">
@@ -43,7 +38,7 @@ export default function AdminSecurity() {
             : "Update your password or sign out all active sessions."}
         </p>
         <p className="mt-4 text-sm text-fg-muted">
-          Use 8–128 characters with at least 1 uppercase letter (A–Z), 1 number (0–9), and 1 special character. Lowercase letters are allowed. All sessions will be signed out after a successful change.
+          Use 8–128 characters with at least 1 uppercase letter (A–Z), 1 number (0–9), and 1 special character. A lowercase letter is also required. All sessions will be signed out after a successful change.
         </p>
         <form
           className="mt-6 space-y-4"
@@ -86,32 +81,14 @@ export default function AdminSecurity() {
           }}
         >
           {FIELDS.map(({ label, name, autoComplete }) => {
-            const shown = visible[name];
             return (
               <div key={name} className="block text-sm">
                 <label htmlFor={`security-${name}`} className="block text-sm font-medium text-fg">
                   {label}
                 </label>
                 <div className="relative mt-2">
-                  <input
-                    id={`security-${name}`}
-                    className="w-full rounded-xl border border-subtle bg-transparent p-3 pr-11 text-fg focus:outline-none focus:ring-2 focus:ring-brand/40"
-                    type={shown ? "text" : "password"}
-                    name={name}
-                    required
-                    maxLength={128}
-                    minLength={name === "currentPassword" ? 1 : 8}
-                    autoComplete={autoComplete}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => toggle(name)}
-                    aria-label={shown ? `Hide ${label}` : `Show ${label}`}
-                    aria-pressed={shown}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-fg-muted transition-colors hover:bg-overlay/[0.06] hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-cyan/70"
-                  >
-                    {shown ? <EyeOff className="size-4" aria-hidden /> : <Eye className="size-4" aria-hidden />}
-                  </button>
+                  <PasswordInput id={`security-${name}`} aria-label={label} name={name} required maxLength={128} minLength={name==="currentPassword"?1:8} autoComplete={autoComplete}/>
+
                 </div>
               </div>
             );

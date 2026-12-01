@@ -57,6 +57,7 @@ export class RecordConsentDto {
   @IsBoolean() microphoneConsent!: boolean;
   @IsBoolean() screenConsent!: boolean;
   @IsOptional() @IsBoolean() monitoringConsent?: boolean;
+  @IsOptional() @IsBoolean() systemAudioConsent?: boolean;
   @IsString() @MaxLength(200) policyReference!: string;
   @IsString() @MaxLength(80) consentVersion!: string;
 }

@@ -30,6 +30,7 @@ import type {
   StaffUser,
   Timeline,
   UserDeletionPreview,
+  UserDeletionOperation,
 } from "./types";
 
 const data = async <T>(p: Promise<{ data: T }>) => (await p).data;
@@ -100,6 +101,7 @@ export const api = {
         microphoneConsent: boolean;
         screenConsent: boolean;
         monitoringConsent?: boolean;
+        systemAudioConsent?: boolean;
         policyReference: string;
         consentVersion: string;
       },
@@ -144,8 +146,8 @@ export const api = {
       data(apiRequest<StaffUser>(`/candidates/${id(candidateId)}/account-status`, { method: "PATCH", body: { status } })),
     deletionPreview: (candidateId: string) =>
       data(apiRequest<UserDeletionPreview>(`/candidates/${id(candidateId)}/deletion-preview`)),
-    deleteAccount: (candidateId: string, body: { confirm: true; reason?: string }) =>
-      data(apiRequest<{ deleted: boolean; strategy: string; firebaseDeleted: boolean }>(`/candidates/${id(candidateId)}`, { method: "DELETE", body })),
+    deleteAccount: (candidateId: string, body: { confirm: true; confirmation: string; previewToken: string; reason?: string }) =>
+      data(apiRequest<UserDeletionOperation>(`/candidates/${id(candidateId)}`, { method: "DELETE", body })),
   },
 
   reviews: {
@@ -209,10 +211,13 @@ export const api = {
     setRoles: (userId: string, roles: RoleCode[]) => data(apiRequest<StaffUser>(`/users/${id(userId)}/roles`, { method: "PATCH", body: { roles } })),
     setStatus: (userId: string, status: StaffUser["status"]) => data(apiRequest<StaffUser>(`/users/${id(userId)}/status`, { method: "PATCH", body: { status } })),
     deletionPreview: (userId: string) => data(apiRequest<UserDeletionPreview>(`/users/${id(userId)}/deletion-preview`)),
+    deletionStatus: (operationId: string) => data(apiRequest<UserDeletionOperation>(`/user-deletions/${id(operationId)}`, { admin: true })),
+    deletionJobs: () => data(apiRequest<UserDeletionOperation[]>("/user-deletions", { admin: true })),
+    retryDeletion: (operationId: string) => data(apiRequest<UserDeletionOperation>(`/user-deletions/${id(operationId)}/retry`, { method: "POST", admin: true })),
     requestDeletion: (userId: string, reason?: string) =>
       data(apiRequest<{ requested: boolean }>(`/users/${id(userId)}/deletion-request`, { method: "POST", body: { reason } })),
-    remove: (userId: string, body: { confirm: true; reason?: string }) =>
-      data(apiRequest<{ deleted: boolean; idempotent: boolean; strategy: string; firebaseDeleted: boolean }>(`/users/${id(userId)}`, { method: "DELETE", body })),
+    remove: (userId: string, body: { confirm: true; confirmation: string; previewToken: string; password?: string; reason?: string }) =>
+      data(apiRequest<UserDeletionOperation>(`/users/${id(userId)}`, { method: "DELETE", body, admin: true })),
   },
 
   questionSets: {

@@ -79,6 +79,8 @@ export function RecordingSession({
 
   const [serverConsent, setServerConsent] = useState<InterviewConsentRecord | null>(null);
   const [consentChecked, setConsentChecked] = useState(false);
+  const [savingConsent, setSavingConsent] = useState(false);
+  const editedConsent = useRef(false);
   // latestConsent is only a display hint; every setup uses a fresh PostgreSQL-backed read.
   void latestConsent;
 
@@ -108,6 +110,8 @@ export function RecordingSession({
 
   useEffect(() => {
     let active = true;
+    setConsentChecked(false);
+    setError("");
     Promise.all([
       apiRequest<RecordingPolicy>("/recordings/policy"),
       apiRequest<InterviewConsentRecord | null>(`/interviews/${sessionId}/consent`),
@@ -119,8 +123,11 @@ export function RecordingSession({
         setServerConsent(verified.data);
         setConsentChecked(true);
         const valid = validRecordingConsent(verified.data, p.data);
-        setConsent(valid);
-        setMonitoring(valid && !!verified.data?.monitoringGranted);
+        if (!editedConsent.current) {
+          setConsent(valid);
+          setMonitoring(valid && !!verified.data?.monitoringGranted);
+          setSystemAudio(valid && !!verified.data?.systemAudioGranted);
+        }
         const list = rows.data.recordings;
         const stale = list.filter((r) => ["RECORDING", "UPLOADING"].includes(r.status));
         if (stale.length > 0) {
@@ -160,6 +167,37 @@ export function RecordingSession({
     };
   }, [sessionId, attempt]);
 
+  useEffect(() => {
+    const refresh = () => { if (!controller.current) setAttempt(n => n + 1); };
+    window.addEventListener("focus", refresh);
+    window.addEventListener("pageshow", refresh);
+    return () => { window.removeEventListener("focus", refresh); window.removeEventListener("pageshow", refresh); };
+  }, []);
+
+  const preferencesSaved = !!policy && consentChecked && validRecordingConsent(serverConsent, policy)
+    && monitoring === !!serverConsent.monitoringGranted && systemAudio === !!serverConsent.systemAudioGranted;
+  const saveConsent = async () => {
+    if (!policy || !consent || savingConsent || locked.current) return;
+    locked.current = true;
+    setSavingConsent(true);
+    setError("");
+    try {
+      const saved = await apiRequest<InterviewConsentRecord>(`/interviews/${sessionId}/consent`, { method: "POST", body: {
+        interviewConsent: true, screenConsent: true, microphoneConsent: true, cameraConsent: policy.cameraEnabled,
+        monitoringConsent: monitoring, systemAudioConsent: systemAudio,
+        policyReference: policy.policyReference, consentVersion: policy.consentVersion ?? "v2-recording-2026-11",
+      } });
+      const verified = await apiRequest<InterviewConsentRecord | null>(`/interviews/${sessionId}/consent`);
+      if (!validRecordingConsent(verified.data, policy) || verified.data.id !== saved.data.id) throw new Error("Consent changed before verification. Review and confirm again.");
+      setServerConsent(verified.data);
+      setConsentChecked(true);
+      window.dispatchEvent(new Event("interview-consent-changed"));
+    } catch (e) {
+      setConsentChecked(false);
+      setError(e instanceof Error ? e.message : "Consent could not be saved. Retry readiness, then review and confirm again.");
+    } finally { locked.current = false; setSavingConsent(false); }
+  };
+
   useEffect(() => () => controller.current?.dispose(), []);
 
   useEffect(() => {
@@ -178,7 +216,7 @@ export function RecordingSession({
   }, []);
 
   const prepare = () => {
-    if (!policy || !canvas.current || !consent || !validRecordingConsent(serverConsent, policy) || locked.current) return;
+    if (!policy || !canvas.current || !consent || !preferencesSaved || locked.current) return;
     if (!controller.current) controller.current = new RecordingController(sessionId, policy, setSnapshot, () => setNotice(true));
     // No await before this call: browser permission needs the user's click activation.
     void controller.current.prepare(canvas.current, systemAudio);
@@ -221,9 +259,6 @@ export function RecordingSession({
     current?.dispose();
     controller.current = null;
     setSnapshot(undefined);
-    setConsent(false);
-    setMonitoring(false);
-    setSystemAudio(false);
     setAttempt((n) => n + 1);
   };
 
@@ -275,7 +310,7 @@ export function RecordingSession({
               ? "Camera Starting · Awaiting camera/microphone permissions"
               : snapshot
                 ? deriveCameraHealthStatus(snapshot, recoveryNotice)
-                : (policy?.available ? "Awaiting consent" : policy ? "Disabled" : "Checking readiness")}
+                : savingConsent ? "Saving consent" : !consentChecked && !error ? "Loading consent" : error ? "Recovery required" : (policy?.available ? preferencesSaved && consent ? "Consent saved · Ready to share" : "Review consent" : policy ? "Disabled" : "Checking readiness")}
           </span>
         </div>
         {snapshot && (
@@ -375,19 +410,19 @@ export function RecordingSession({
                   <input
                     type="checkbox"
                     checked={consent}
-                    disabled={preview || state === "SCREEN_READY" || state === "PERMISSION_PENDING" || (!!controller.current && state === "FAILED")}
-                    onChange={(e) => setConsent(e.target.checked)}
+                    disabled={savingConsent || preview || state === "SCREEN_READY" || state === "PERMISSION_PENDING" || (!!controller.current && state === "FAILED")}
+                    onChange={(e) => { editedConsent.current = true; setConsent(e.target.checked); }}
                     className="mt-1"
                   />
-                  I consent to the sources and retention described above.
+                  I consent to the sources and retention described above, and to processing my interview answers.
                 </label>
                 {policy.monitoringEnabled && (
                   <label className="flex items-start gap-3 text-sm">
                     <input
                       type="checkbox"
                       checked={monitoring}
-                      disabled={!serverConsent?.monitoringGranted || preview || state === "SCREEN_READY" || state === "PERMISSION_PENDING"}
-                      onChange={(e) => setMonitoring(e.target.checked)}
+                      disabled={savingConsent || preview || state === "SCREEN_READY" || state === "PERMISSION_PENDING"}
+                      onChange={(e) => { editedConsent.current = true; setMonitoring(e.target.checked); }}
                       className="mt-1"
                     />
                     I also consent to technical events during recording: tab visibility, window focus, fullscreen and capture interruptions. These are not evidence of misconduct.
@@ -397,16 +432,18 @@ export function RecordingSession({
                   <input
                     type="checkbox"
                     checked={systemAudio}
-                    disabled={!serverConsent?.systemAudioGranted || preview || state === "SCREEN_READY" || state === "PERMISSION_PENDING"}
-                    onChange={(e) => setSystemAudio(e.target.checked)}
+                    disabled={savingConsent || preview || state === "SCREEN_READY" || state === "PERMISSION_PENDING"}
+                    onChange={(e) => { editedConsent.current = true; setSystemAudio(e.target.checked); }}
                     className="mt-1"
                   />
                   Include audio from the shared source if my browser offers it.
                 </label>
                 {!preview && !state && (
-                  <Button disabled={!consent || !validRecordingConsent(serverConsent, policy)} onClick={prepare}>
+                  <><Button disabled={!consent || !consentChecked || savingConsent} loading={savingConsent} onClick={() => void saveConsent()} className={preferencesSaved ? "hidden" : undefined}>
+                    Review & Confirm Consent
+                  </Button><Button disabled={!consent || !preferencesSaved || savingConsent} onClick={prepare}>
                     Start Screen Sharing
-                  </Button>
+                  </Button></>
                 )}
                 {state === "SCREEN_READY" && (
                   <Button onClick={() => { if (canvas.current) void controller.current?.enableDevices(canvas.current); }}>

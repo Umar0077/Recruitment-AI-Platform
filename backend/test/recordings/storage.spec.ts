@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { Readable } from "node:stream";
 import { ConfigService } from "@nestjs/config";
 import { S3Client } from "@aws-sdk/client-s3";
 import { RecordingStorage } from "../../src/integrations/storage/recording-storage";
@@ -51,4 +52,12 @@ it("cleans only stale lab multipart uploads and verifies their abort", async () 
   }) as never);
   const abort = jest.spyOn(service, "abort"); await service.cleanupAbandonedUploads();
   expect(abort).toHaveBeenCalledTimes(1); expect(abort).toHaveBeenCalledWith("interviews/old", "old");
+});
+
+it("routes S3 reviewer playback through revocable application capabilities and streams exact ranges", async () => {
+ const {service,send}=mockStorage({HeadObjectCommand:{ContentLength:10,ContentType:"video/webm"},GetObjectCommand:{Body:Readable.from([Buffer.from("abc")])}});
+ const link=new URL(await service.playback("interviews/fixture","https://api.example.test","fixture-id"));
+ expect(link.pathname).toContain("/recordings/fixture-id/stream");expect(link.searchParams.has("X-Amz-Signature")).toBe(false);
+ expect(service.verifyStreamSignature("fixture-id","interviews/fixture",link.searchParams.get("exp")!,link.searchParams.get("sig")!)).toBe(true);
+ const opened=await service.openLocalStream("interviews/fixture","bytes=2-4");expect(opened).toMatchObject({totalSize:10,start:2,end:4,isPartial:true});expect(send).toHaveBeenLastCalledWith(expect.objectContaining({input:expect.objectContaining({Range:"bytes=2-4"})}));
 });

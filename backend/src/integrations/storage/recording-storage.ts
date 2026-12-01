@@ -2,6 +2,7 @@ import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { createHash, createHmac, timingSafeEqual, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
+import { Readable } from "node:stream";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { S3Client, ListMultipartUploadsCommand, HeadBucketCommand, GetBucketVersioningCommand, GetBucketLifecycleConfigurationCommand, GetBucketPolicyCommand, GetBucketAclCommand, GetBucketCorsCommand, CreateMultipartUploadCommand, UploadPartCommand, ListPartsCommand, CompleteMultipartUploadCommand, AbortMultipartUploadCommand, HeadObjectCommand, GetObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
@@ -22,7 +23,7 @@ export type LocalStreamResult = {
   start: number;
   end: number;
   isPartial: boolean;
-  stream: fs.ReadStream;
+  stream: Readable;
 };
 
 type LocalUploadMeta = { key: string; contentType: string; createdAt: string };
@@ -58,6 +59,8 @@ export class RecordingStorage {
 
     const endpoint = get("RECORDING_S3_ENDPOINT");
     this.bucket = get("RECORDING_S3_BUCKET");
+    // Scope playback capabilities separately from AWS signatures; every read rechecks deletion state.
+    this.signingSecret = get("RECORDING_SIGNING_SECRET")?.trim() || createHash("sha256").update(`interviewos-private-playback:${get("RECORDING_S3_SECRET_KEY")}`).digest("hex");
     this.configured = !!(this.bucket && get("RECORDING_S3_ACCESS_KEY") && get("RECORDING_S3_SECRET_KEY"));
     this.client = new S3Client({
       endpoint: endpoint || undefined,
@@ -377,7 +380,7 @@ export class RecordingStorage {
   }
 
   async playback(key: string, origin?: string, recordingId?: string) {
-    if (this.storageDriver === "local") {
+    if (this.storageDriver === "local" || recordingId) {
       const targetId = recordingId || encodeURIComponent(key);
       const exp = String(Date.now() + 60_000);
       const sig = this.signPayload(`stream:${targetId}:${key}:${exp}`);
@@ -393,7 +396,6 @@ export class RecordingStorage {
   }
 
   async openLocalStream(key: string, rangeHeader?: string): Promise<LocalStreamResult | null> {
-    if (this.storageDriver !== "local") return null;
     const head = await this.head(key);
     if (!head || head.size <= 0) return null;
     const totalSize = head.size;
@@ -422,8 +424,15 @@ export class RecordingStorage {
       isPartial = true;
     }
 
-    const dest = this.resolveObjectPath(key);
-    const stream = fs.createReadStream(dest, { start, end });
+    let stream: Readable;
+    if (this.storageDriver === "local") {
+      const dest = this.resolveObjectPath(key);
+      stream = fs.createReadStream(dest, { start, end });
+    } else {
+      const object = await this.client.send(new GetObjectCommand({Bucket:this.bucket,Key:key,Range:`bytes=${start}-${end}`}));
+      if (!(object.Body instanceof Readable)) throw new Error("STORAGE_STREAM_UNAVAILABLE");
+      stream = object.Body;
+    }
     return { totalSize, contentType: head.type || "video/webm", start, end, isPartial, stream };
   }
 

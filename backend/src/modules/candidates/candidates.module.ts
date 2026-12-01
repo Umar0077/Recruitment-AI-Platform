@@ -57,6 +57,8 @@ class CandidateStatusDto {
 }
 
 class CandidateDeleteDto {
+  @IsIn(["DELETE"]) confirmation!: string;
+  @IsString() @MinLength(64) @MaxLength(64) previewToken!: string;
   @ApiProperty() @IsIn([true], { message: "Explicit confirmation is required." }) confirm!: boolean;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(300) reason?: string;
 }
@@ -311,7 +313,7 @@ export class CandidatesService {
     return this.users.deletionPreview(c.userId, user);
   }
 
-  async deleteCandidateAccount(id: string, body: { confirm: boolean; reason?: string }, ctx: RequestContext) {
+  async deleteCandidateAccount(id: string, body: { confirm: boolean; confirmation?: string; previewToken?: string; reason?: string }, ctx: RequestContext) {
     const c = await this.getCandidate(id, ctx.user);
     if (!c.userId || !this.users) throw unprocessable("VALIDATION_FAILED", "This candidate has no linked user account.");
     return this.users.deleteUser(c.userId, body, ctx);

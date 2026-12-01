@@ -45,6 +45,9 @@ function Consent() {
   const [micAgreed, setMicAgreed] = useState(false);
   const [screenAgreed, setScreenAgreed] = useState(false);
   const [monitoringAgreed, setMonitoringAgreed] = useState(false);
+  const [systemAudioAgreed, setSystemAudioAgreed] = useState(false);
+  const [policyAttempt, setPolicyAttempt] = useState(0);
+  const [policyError, setPolicyError] = useState(false);
 
   useEffect(() => {
     router.prefetch("/candidate/interview/equipment");
@@ -57,15 +60,15 @@ function Consent() {
     let active = true;
     apiRequest<RecordingPolicy>("/recordings/policy")
       .then((res) => {
-        if (active) setPolicy(res.data);
+        if (active) { setPolicy(res.data); setPolicyError(false); }
       })
       .catch(() => {
-        if (active) setPolicy(null);
+        if (active) { setPolicy(null); setPolicyError(true); }
       });
     return () => {
       active = false;
     };
-  }, [hasApiSession, f.interviewId]);
+  }, [hasApiSession, f.interviewId, policyAttempt]);
 
   if (gate) return gate;
 
@@ -97,12 +100,14 @@ function Consent() {
         microphoneConsent: micAgreed,
         screenConsent: screenAgreed,
         monitoringConsent: monitoringAgreed,
+        systemAudioConsent: systemAudioAgreed,
         policyReference: policy?.policyReference || "BALITECH-INT-REC-V2",
         consentVersion: policy?.consentVersion || "v2-recording-2026-11",
       });
       const verified = await api.interviews.getConsent(f.interviewId);
       if (!verified || verified.id !== saved.id || verified.withdrawnAt || verified.alternativeRequestedAt) throw new Error("Consent could not be verified. Please review and retry.");
       try { sessionStorage.removeItem(`ios_consent_${f.interviewId}`); } catch { /* browser storage is not authoritative */ }
+      window.dispatchEvent(new Event("interview-consent-changed"));
       f.update({ consent: true });
       toast.success("Consent preferences recorded for this interview.");
       router.push("/candidate/interview/equipment");
@@ -122,6 +127,7 @@ function Consent() {
           reason: declineReason.trim() || "candidate_declined_recording",
           requestAlternative: true,
         });
+        window.dispatchEvent(new Event("interview-consent-changed"));
         f.update({ consent: false });
       }
       setDeclineOpen(false);
@@ -257,9 +263,15 @@ function Consent() {
                 </span>
               </label>
             )}
+            <label htmlFor="consent-system-audio" className="flex cursor-pointer items-start gap-4 rounded-2xl border border-subtle p-4">
+              <Checkbox id="consent-system-audio" checked={systemAudioAgreed} onCheckedChange={v => setSystemAudioAgreed(v === true)} />
+              <span className="text-sm">Optional — Include audio from the shared source if my browser offers it.</span>
+            </label>
           </>
         )}
       </div>
+
+      {policyError && <p role="alert">The recording policy could not be loaded. <Button variant="secondary" onClick={() => setPolicyAttempt(n => n + 1)}>Retry policy</Button></p>}
 
       <Notice className="mt-4" title="Need a different way to answer?">
         You can type your answers, leave fullscreen at any time, or request an alternative assessment without recording.

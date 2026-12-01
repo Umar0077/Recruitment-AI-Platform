@@ -306,6 +306,9 @@ function CandidateAuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = useCallback(async () => {
     if (!isApiMode) return;
+    try {
+      Object.keys(sessionStorage).filter(key => key.startsWith("ios-draft:")).forEach(key => sessionStorage.removeItem(key));
+    } catch { /* Optional draft storage can be disabled by the browser. */ }
     setNotice(null);
     const auth = currentFirebaseAuth();
     if (auth) await fbSignOut(auth);

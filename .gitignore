@@ -38,3 +38,5 @@ database/backups/*
 !database/backups/.gitkeep
 
 frontend/.next-production/
+
+backend/dist-dev/

@@ -39,6 +39,6 @@ export function useFlowGate(f: CandidateFlowView): React.ReactNode | null {
   }, [target, router]);
 
   if (f.loading || target) return <FlowSkeleton />;
-  if (f.error) return <ApiErrorPanel error={f.error} onRetry={() => void qc.invalidateQueries({ queryKey: ["portal"] })} />;
+  if (f.error) return <ApiErrorPanel error={f.error} onRetry={() => void Promise.all([qc.invalidateQueries({ queryKey: ["portal"] }), qc.invalidateQueries({ queryKey: ["interview-consent"] })])} />;
   return null;
 }

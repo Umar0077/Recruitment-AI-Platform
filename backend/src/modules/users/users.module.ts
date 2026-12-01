@@ -1,3 +1,5 @@
+import { UserDeletionModule } from "../user-deletion/user-deletion.module";
+import { UserDeletionService, type DeletionConfirmation } from "../user-deletion/user-deletion.service";
 import { Body, Controller, Delete, Get, HttpCode, Injectable, Module, Optional, Param, ParseUUIDPipe, Patch, Post, Query } from "@nestjs/common";
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from "@nestjs/swagger";
 import { AccountStatus, CandidateTrack, Prisma, RoleCode } from "@prisma/client";
@@ -85,6 +87,9 @@ class LinkCandidateDto {
 }
 
 class DeleteUserDto {
+  @IsIn(["DELETE"]) confirmation!: string;
+  @IsString() @MinLength(64) @MaxLength(64) previewToken!: string;
+  @IsOptional() @IsString() @MaxLength(128) password?: string;
   @ApiProperty() @IsIn([true], { message: "Explicit confirmation (confirm: true) is required." }) confirm!: boolean;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(300) reason?: string;
 }
@@ -143,6 +148,7 @@ export class UsersService {
     @Optional() private readonly firebase?: FirebaseAdminService,
     @Optional() private readonly adminAuth?: AdminAuthService,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() private readonly deletions?: UserDeletionService,
   ) {}
 
   async list(q: UserQueryDto) {
@@ -545,8 +551,8 @@ export class UsersService {
   }
 
   async deletionPreview(id: string, actor: AuthUser) {
-    const preview = await this.buildDeletionPreview(id, actor);
-    return preview;
+    if (!this.deletions) throw conflict("CONFLICT", "Permanent deletion service unavailable.");
+    return this.deletions.preview(id, actor);
   }
 
   async requestDeletion(id: string, dto: DeletionRequestDto, ctx: RequestContext) {
@@ -578,144 +584,10 @@ export class UsersService {
     return { requested: true };
   }
 
-  async deleteUser(id: string, dto: DeleteUserDto, ctx: RequestContext) {
-    const canManageUsers = ctx.user.permissions.has(PERMISSIONS.USERS_MANAGE);
-    const hasExplicitDelete = (ctx.user.permissions as Set<string>).has("candidates:delete");
-    if (!canManageUsers && !hasExplicitDelete) {
-      throw forbidden("Permanent account deletion requires Super Admin or explicit deletion permission. Submit a deletion request instead.");
-    }
-    if (!dto.confirm) throw unprocessable("VALIDATION_FAILED", "Explicit confirmation is required before deleting an account.");
-
-    const preview = await this.buildDeletionPreview(id, ctx.user);
-    if (!canManageUsers && (preview.user.roles.some((r) => r !== "CANDIDATE") || !preview.candidate)) {
-      throw forbidden("You may only delete candidate accounts within your assigned scope.");
-    }
-    if (preview.alreadyDeleted) {
-      return { deleted: true, idempotent: true, strategy: "already_deleted", firebaseDeleted: false };
-    }
-    if (preview.blockers.length > 0) {
-      throw conflict("CONFLICT", preview.blockers[0]!);
-    }
-
-    const userRow = await this.prisma.user.findUnique({ where: { id }, select: { id: true, firebaseUid: true, status: true, deletedAt: true } });
-    if (!userRow) throw notFound("User");
-
-    // Step 1: Remove Firebase Authentication user first when Firebase-backed (never for admin-local:/pending-invite:/deleted:)
-    let firebaseResult: { deleted: boolean; alreadyMissing?: boolean } = { deleted: false, alreadyMissing: false };
-    if (isRealFirebaseUid(userRow.firebaseUid)) {
-      firebaseResult = await (this.firebase
-        ? this.firebase.deleteUser(userRow.firebaseUid)
-        : Promise.reject(conflict("CONFLICT", "Firebase Admin SDK is unavailable.")));
-    }
-
-    // Step 2: Retain/anonymize historical recruitment records, or hard-delete disposable empty records cleanly
-    const reason = dto.reason?.trim() || "authorized_deletion";
-    const now = new Date();
-    const strategy = preview.strategy;
-
-    await this.prisma.$transaction(async (tx) => {
-      if (strategy === "hard_delete_disposable") {
-        if (preview.candidate) {
-          const candApps = await tx.application.findMany({ where: { candidateId: preview.candidate.id }, select: { id: true } });
-          if (candApps.length) {
-            const appIds = candApps.map((a) => a.id);
-            await tx.recruitmentEvent.deleteMany({ where: { applicationId: { in: appIds } } });
-            await tx.interviewSession.deleteMany({ where: { applicationId: { in: appIds } } });
-            await tx.application.deleteMany({ where: { id: { in: appIds } } });
-          }
-          await tx.candidate.delete({ where: { id: preview.candidate.id } });
-        }
-        const cred = await tx.adminCredential.findUnique({ where: { userId: id }, select: { id: true } });
-        if (cred) {
-          await tx.adminSession.deleteMany({ where: { credentialId: cred.id } });
-          await tx.adminCredential.delete({ where: { id: cred.id } });
-        }
-        await tx.notification.deleteMany({ where: { recipientId: id } });
-        await tx.user.delete({ where: { id } });
-        await this.audit.record(
-          {
-            actorUserId: ctx.user.id,
-            action: "user.deleted_permanently",
-            entityType: "user",
-            entityId: id,
-            summary: { strategy, firebaseDeleted: firebaseResult.deleted, reason },
-            requestId: ctx.requestId,
-          },
-          tx,
-        );
-        return;
-      }
-
-      // Anonymize login & PII while preserving completed interviews, submitted answers, reviews, assessments, recordings & audit logs
-      const cred = await tx.adminCredential.findUnique({ where: { userId: id }, select: { id: true } });
-      if (cred) {
-        await tx.adminSession.updateMany({ where: { credentialId: cred.id, revokedAt: null }, data: { revokedAt: now } });
-        await tx.adminCredential.delete({ where: { id: cred.id } });
-      }
-      await tx.authIdentity.deleteMany({ where: { userId: id } });
-      await tx.notification.deleteMany({ where: { recipientId: id } });
-      await tx.user.update({
-        where: { id },
-        data: {
-          firebaseUid: `deleted:${id}`,
-          email: null,
-          emailVerified: false,
-          displayName: "Deleted Account",
-          status: "DISABLED",
-          deletedAt: now,
-          deletedById: ctx.user.id,
-          deletionReason: reason,
-        },
-      });
-      if (preview.candidate) {
-        await tx.candidate.update({
-          where: { id: preview.candidate.id },
-          data: {
-            fullName: "Deleted Candidate",
-            email: null,
-            phone: null,
-            location: null,
-            deletedAt: now,
-          },
-        });
-        await tx.assessmentReport?.updateMany({
-          where: {
-            session: { candidateId: preview.candidate.id },
-            status: { in: ["PENDING", "PROCESSING"] },
-          },
-          data: {
-            status: "FAILED",
-            phase: "CANCELLED_CANDIDATE_DELETED",
-            failureReason: "CANDIDATE_DELETED",
-            nextAttemptAt: null,
-          },
-        });
-      }
-      await this.audit.record(
-        {
-          actorUserId: ctx.user.id,
-          action: "user.anonymized_retained_history",
-          entityType: "user",
-          entityId: id,
-          summary: {
-            strategy,
-            firebaseDeleted: firebaseResult.deleted,
-            retained: preview.counts,
-            reason,
-          },
-          requestId: ctx.requestId,
-        },
-        tx,
-      );
-    });
-
-    return {
-      deleted: true,
-      idempotent: false,
-      strategy,
-      firebaseDeleted: firebaseResult.deleted,
-      retainedCounts: strategy === "anonymize_retain_history" ? preview.counts : null,
-    };
+  async deleteUser(id: string, dto: DeletionConfirmation, ctx: RequestContext) {
+    if (!ctx.user.roles.includes("SUPER_ADMIN") && !ctx.user.permissions.has(PERMISSIONS.CANDIDATES_DELETE)) throw forbidden("Explicit candidate deletion permission is required.");
+    if (!this.deletions) throw conflict("CONFLICT", "Permanent deletion service unavailable.");
+    return this.deletions.request(id, dto, ctx.user);
   }
 
   private async assertScopedCandidateAccess(candidateId: string, actor: AuthUser) {
@@ -893,5 +765,5 @@ export class UsersController {
   }
 }
 
-@Module({ controllers: [UsersController], providers: [UsersService], exports: [UsersService] })
+@Module({ imports: [UserDeletionModule], controllers: [UsersController], providers: [UsersService], exports: [UsersService] })
 export class UsersModule {}

@@ -81,7 +81,7 @@ async function send(url: URL, opts: RequestOptions, forceRefresh: boolean) {
 export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Promise<{ data: T; meta: ApiMeta }> {
   if (!isApiMode) throw new ApiError("API_DISABLED", "The app is running in demo mode; the backend API is not used.", 0);
 
-  const url = new URL(`${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`);
+  const url = new URL(`${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`, typeof window !== "undefined" ? window.location.origin : undefined);
   for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
 
   let res = await send(url, opts, false);

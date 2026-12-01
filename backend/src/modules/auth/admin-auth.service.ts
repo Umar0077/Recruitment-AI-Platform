@@ -1,3 +1,4 @@
+import passwordPolicy from "../../common/password-policy.json";
 import { Injectable, HttpStatus } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -14,19 +15,8 @@ import type { EnvironmentVariables } from "../../config/env.validation";
 export const ADMIN_COOKIE = "interviewos_admin_session";
 export const passwordHash = (password: string) => argon2.hash(password, { type: argon2.argon2id, memoryCost: 65536, timeCost: 3, parallelism: 1 });
 export function checkPassword(password: string) {
-  if (
-    password.length < 8 ||
-    password.length > 128 ||
-    !/[A-Z]/.test(password) ||
-    !/\d/.test(password) ||
-    !/[^a-zA-Z0-9]/.test(password) ||
-    /^(.)\1+$/.test(password)
-  ) {
-    throw unprocessable(
-      "VALIDATION_FAILED",
-      "Use 8–128 characters with at least 1 uppercase letter, 1 number and 1 special character.",
-    );
-  }
+ const errors=passwordPolicy.filter(rule=>!new RegExp(rule.pattern,"s").test(password));
+ if(password.length>128 || errors.length) throw unprocessable("VALIDATION_FAILED",errors.map(r=>r.message).join(" ") || "Use 8-128 characters.");
 }
 export const sessionHash = (token: string) => createHash("sha256").update(token).digest("hex");
 const rejectLogin = () => new AppError("UNAUTHENTICATED", "Invalid email or password, or access is temporarily unavailable.", HttpStatus.UNAUTHORIZED);

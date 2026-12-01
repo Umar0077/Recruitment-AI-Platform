@@ -209,7 +209,14 @@ export class SttService {
     }
     const handle = { sessionKey, close };
     set.add(handle);
+    const accessCheck = setInterval(() => {
+      void Promise.resolve().then(() => this.prisma.candidate.findUnique({ where: { id: candidateId }, select: { deletedAt: true, user: { select: { status: true } } } })).then(candidate => {
+        if (!candidate || candidate.deletedAt || candidate.user?.status === "DISABLED") { clearInterval(accessCheck); close("account_unavailable"); }
+      }).catch(() => { clearInterval(accessCheck); close("access_check_failed"); });
+    }, 5000);
+    accessCheck.unref?.();
     return () => {
+      clearInterval(accessCheck);
       const cur = this.activeConnections.get(candidateId);
       if (!cur) return;
       cur.delete(handle);

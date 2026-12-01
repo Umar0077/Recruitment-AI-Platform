@@ -189,6 +189,40 @@ export function VoiceInterview({ variant, sessionId, questions, startIndex = 0, 
   useEffect(() => { const sessions = [captureId, playbackId, cameraId]; mounted.current = true; return () => { mounted.current = false; sessions.forEach(session => session.current++); camera.current?.getTracks().forEach(track => track.stop()); }; }, []);
 
   const q = questions[m.index];
+  const [recoverDraft,setRecoverDraft]=useState(false);
+  const [recoverable,setRecoverable]=useState<null|{draft:string;originalTranscript?:string;interimTranscript?:string;cleanedTranscript?:string;inputMode:InputMode;hasUnfinalized?:boolean}>(null);
+  const draftKey=sessionId&&q?`ios-draft:${sessionId}:${q.id}`:null;
+  useEffect(() => {
+    setRecoverable(null);
+    if (!draftKey) return;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const item = JSON.parse(sessionStorage.getItem(draftKey) || "null");
+      const remaining = Number(item?.expiresAt) - Date.now();
+      if (remaining > 0 && remaining <= 30 * 60 * 1000 && typeof item.value?.draft === "string" && ["typed", "voice"].includes(item.value.inputMode)) {
+        setRecoverable(item.value);
+        expiry = setTimeout(() => { sessionStorage.removeItem(draftKey); setRecoverable(null); }, remaining);
+      } else sessionStorage.removeItem(draftKey);
+    } catch { /* Recovery is optional. */ }
+    return () => clearTimeout(expiry);
+  }, [draftKey]);
+  useEffect(() => {
+    if (!draftKey || !recoverDraft) return;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if (["answer_confirmed", "interview_complete", "submission_complete"].includes(m.status)) {
+        sessionStorage.removeItem(draftKey);
+        return;
+      }
+      if (!m.draft.trim()) return;
+      sessionStorage.setItem(draftKey, JSON.stringify({expiresAt: Date.now() + 30 * 60 * 1000, value: {
+        draft: m.draft, originalTranscript: m.originalTranscript, interimTranscript: m.interimTranscript,
+        cleanedTranscript: m.cleanedTranscript, inputMode: m.inputMode, hasUnfinalized: m.hasUnfinalized,
+      }}));
+      expiry = setTimeout(() => { sessionStorage.removeItem(draftKey); setRecoverable(null); }, 30 * 60 * 1000);
+    } catch { /* The in-memory draft remains available if storage is blocked. */ }
+    return () => clearTimeout(expiry);
+  }, [draftKey, recoverDraft, m]);
   const answerSeconds = q?.responseSeconds ?? responseSeconds;
   const total = questions.length;
   const completed = m.index + (["answer_confirmed", "interview_complete", "submission_complete"].includes(m.status) ? 1 : 0);
@@ -273,7 +307,7 @@ export function VoiceInterview({ variant, sessionId, questions, startIndex = 0, 
     if (!mounted.current || id !== captureId.current) return;
     if (!ok) {
       mic.close();
-      dispatch({ type: "MIC_FAILED", kind: "recognition", message: sttErrorRef.current?.message ?? "Speech recognition couldn't start." });
+      dispatch({ type: "MIC_FAILED", kind: "recognition", message: stt.getError?.()?.message ?? sttErrorRef.current?.message ?? "Speech recognition couldn't start." });
     } else dispatch({ type: "MIC_READY" });
     busy.current = false;
   }, [mic, stt, tts]);
@@ -752,6 +786,7 @@ export function VoiceInterview({ variant, sessionId, questions, startIndex = 0, 
       </header>
 
       <main className="relative z-10 mx-auto w-full max-w-[1400px] flex-1 px-4 py-5 pb-28 sm:px-6 lg:py-8">
+        {sessionId&&!practice&&<div className="mb-3 text-sm"><label><input type="checkbox" checked={recoverDraft} onChange={e=>{setRecoverDraft(e.target.checked);if(!e.target.checked&&draftKey){sessionStorage.removeItem(draftKey);setRecoverable(null)}}}/> Keep this draft in this tab for up to 30 minutes for reload recovery.</label>{recoverable&&["idle","awaiting_candidate","answer_review","error"].includes(m.status)&&<Button variant="secondary" onClick={()=>{dispatch({type:"RESTORE_DRAFT",draft:recoverable});setRecoverable(null);setRecoverDraft(true)}}>Restore unsaved draft</Button>}</div>}
         {fullscreen?.exitedUnexpectedly && (
           <div role="status" className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-400/40 bg-amber-400/[0.08] px-4 py-3 text-sm text-amber-900 dark:text-amber-100">
             <span>Fullscreen mode was exited. Returning to fullscreen is optional — your answers and recording continue safely.</span>

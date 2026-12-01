@@ -201,8 +201,10 @@ export class SttGateway implements OnModuleDestroy {
       teardown(mapped.code, 1011);
     });
 
-    upstream.on("close", () => {
+    upstream.on("close", (code: number) => {
       if (closed) return;
+      // Never log provider reason strings, audio, transcripts, tickets, or credential-bearing URLs.
+      this.logger.log({ event: "stt.upstream_closed", interviewId: session.interviewId, questionCode: session.questionCode, code, finalizing });
       teardown(finalizing ? "finalized" : "upstream_closed");
     });
 

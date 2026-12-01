@@ -342,11 +342,11 @@ model RecruitmentEvent {
 model HrRemark {
   id            String      @id @default(uuid()) @db.Uuid
   applicationId String      @map("application_id") @db.Uuid
-  authorId      String      @map("author_id") @db.Uuid
+  authorId      String?     @map("author_id") @db.Uuid
   body          String
   createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
   application   Application @relation(fields: [applicationId], references: [id], onDelete: Cascade)
-  author        User        @relation(fields: [authorId], references: [id], onDelete: Restrict)
+  author        User?       @relation(fields: [authorId], references: [id], onDelete: SetNull)
 
   @@index([applicationId, createdAt])
   @@map("hr_remarks")
@@ -891,4 +891,31 @@ model InterviewVoiceConfig {
   updatedAt              DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   @@map("interview_voice_configs")
+}
+
+/// Durable, privacy-minimized deletion tombstone. No FK to the removed account.
+model UserDeletionJob {
+  id String @id @default(uuid()) @db.Uuid
+  targetUserId String @unique @map("target_user_id") @db.Uuid
+  candidateId String? @map("candidate_id") @db.Uuid
+  actorUserId String @map("actor_user_id") @db.Uuid
+  firebaseUidHash String? @unique @map("firebase_uid_hash")
+  firebaseUid String? @map("firebase_uid")
+  firebaseCreatedAt String? @map("firebase_created_at")
+  state String @default("DELETION_PENDING")
+  objects Json @default("[]") @db.JsonB
+  entityIds Json @default("[]") @map("entity_ids") @db.JsonB
+  counts Json @default("{}") @db.JsonB
+  firebaseDone Boolean @default(false) @map("firebase_done")
+  storageDone Boolean @default(false) @map("storage_done")
+  attempts Int @default(0)
+  failureCode String? @map("failure_code")
+  nextAttemptAt DateTime? @map("next_attempt_at") @db.Timestamptz(3)
+  leaseToken String? @map("lease_token") @db.Uuid
+  processingAt DateTime? @map("processing_at") @db.Timestamptz(3)
+  completedAt DateTime? @map("completed_at") @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  @@index([state, nextAttemptAt])
+  @@map("user_deletion_jobs")
 }

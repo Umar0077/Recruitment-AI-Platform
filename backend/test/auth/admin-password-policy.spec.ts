@@ -1,7 +1,7 @@
 import { checkPassword } from "../../src/modules/auth/admin-auth.service";
 
 describe("Admin password security policy (8–128 chars, >=1 uppercase, >=1 number, >=1 special)", () => {
-  it.each(["Admin@123", "Hello#12", "UPPER@123", "A1!bcdef"])(
+  it.each(["Admin@123", "Hello#12", "A1!bcdef"])(
     "accepts valid password %s",
     (validPassword) => {
       expect(() => checkPassword(validPassword)).not.toThrow();
@@ -10,12 +10,13 @@ describe("Admin password security policy (8–128 chars, >=1 uppercase, >=1 numb
 
   it.each([
     ["admin@123", "no uppercase"],
+    ["UPPER@123", "no lowercase"],
     ["Admin123", "no special character"],
     ["Admin@abc", "no number"],
     ["Ab@123", "too short (<8 chars)"],
     [`A1!${"x".repeat(126)}`, "too long (>128 chars)"],
   ])("rejects invalid password %s (%s)", (badPassword) => {
-    expect(() => checkPassword(badPassword)).toThrow(/8–128 characters/);
+    expect(() => checkPassword(badPassword)).toThrow();
   });
 
   it("does not trim leading/trailing whitespace when validating", () => {

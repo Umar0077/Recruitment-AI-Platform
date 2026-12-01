@@ -94,7 +94,7 @@ it("renders separate unchecked granular consent boxes, persists consent, and sup
   render(<ConsentPage />);
   await screen.findByText(/Optional — Session continuity events/);
   const boxes = screen.getAllByRole("checkbox");
-  expect(boxes.length).toBe(5);
+  expect(boxes.length).toBe(6);
   expect(boxes.every((b) => b.getAttribute("aria-checked") === "false")).toBe(true);
 
   const btn = screen.getByRole("button", { name: /Agree and Continue/ });

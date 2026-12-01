@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.build.json",
+  "compilerOptions": {
+    "outDir": "./dist-dev",
+    "incremental": false
+  },
+  "exclude": [
+    "node_modules",
+    "dist",
+    "dist-dev",
+    "test",
+    "prisma",
+    "**/*.spec.ts"
+  ]
+}

@@ -349,15 +349,17 @@ export class RecordingsService implements OnApplicationBootstrap, OnModuleDestro
   }
 
   async uploadLocalPart(id: string, partNumber: number, uploadId: string, declaredSize: number, exp: string, sig: string, bytes: Buffer) {
-    const r = await this.db.interviewRecording.findUnique({ where: { id } });
+    return this.db.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM interview_recordings WHERE id=${id}::uuid FOR UPDATE`;
+    const r = await tx.interviewRecording.findUnique({ where: { id } });
     if (!r || r.deletedAt || r.status !== "RECORDING" || r.uploadId !== uploadId || r.retentionUntil <= new Date()) {
       throw conflict("CONFLICT", "Recording upload is not open.");
     }
-    const consent = r.consentId ? await this.db.interviewConsent.findFirst({ where: { sessionId: r.sessionId }, orderBy: { consentedAt: "desc" } }) : null;
+    const consent = r.consentId ? await tx.interviewConsent.findFirst({ where: { sessionId: r.sessionId }, orderBy: { consentedAt: "desc" } }) : null;
     requireRecordingConsent(consent, r.sessionId, r.candidateId, this.get("RECORDING_POLICY_REFERENCE"), this.get("RECORDING_CAMERA_ENABLED"), r.consentId ?? "");
     try {
       const result = await this.storage.writeLocalPart(id, uploadId, partNumber, declaredSize, exp, sig, bytes);
-      await this.db.interviewRecording.update({ where: { id }, data: { lastUploadAt: new Date() } }).catch(() => undefined);
+      await tx.interviewRecording.update({ where: { id }, data: { lastUploadAt: new Date() } }).catch(() => undefined);
       return result;
     } catch (e) {
       const msg = e instanceof Error ? e.message : "";
@@ -365,6 +367,7 @@ export class RecordingsService implements OnApplicationBootstrap, OnModuleDestro
       if (msg === "PART_SIZE_MISMATCH") throw conflict("CONFLICT", "Uploaded chunk size mismatch.");
       throw e;
     }
+    }, { timeout: 15000 });
   }
 
   async complete(id: string, dto: CompleteRecordingDto, user: AuthUser) {

@@ -13,12 +13,12 @@ function row(overrides = {}) {
   return { id: "app-user", firebaseUid: identity.uid, email: identity.email, emailVerified: true, displayName: "Staff-edited name", status: "ACTIVE", lastLoginAt: new Date(), candidate: null, identities: [{ provider: "google.com" }], roles: [{ role: { code: "CANDIDATE", permissions: [{ permission: { code: "interviews:take" } }] } }], ...overrides };
 }
 describe("UID synchronization and invitation policy (mock persistence only)", () => {
-  const db = { $transaction: jest.fn(), user: { findUnique: jest.fn(), findUniqueOrThrow: jest.fn(), create: jest.fn(), update: jest.fn(), updateMany: jest.fn() }, role: { findUniqueOrThrow: jest.fn() }, authIdentity: { upsert: jest.fn() }, candidate: { findMany: jest.fn(), updateMany: jest.fn() } };
+  const db = { userDeletionJob: { findUnique: jest.fn().mockResolvedValue(null) }, $transaction: jest.fn(), user: { findUnique: jest.fn(), findUniqueOrThrow: jest.fn(), create: jest.fn(), update: jest.fn(), updateMany: jest.fn() }, role: { findUniqueOrThrow: jest.fn() }, authIdentity: { upsert: jest.fn() }, candidate: { findMany: jest.fn(), updateMany: jest.fn() } };
   const config = new ConfigService<EnvironmentVariables, true>({ AUTO_LINK_CANDIDATE_BY_VERIFIED_EMAIL: true });
   const audit = { record: jest.fn() };
   const service = new AuthService(db as unknown as PrismaService, config, audit as unknown as AuditService);
   beforeEach(() => {
-    jest.resetAllMocks(); db.$transaction.mockImplementation(async fn => fn(db)); db.user.findUnique.mockResolvedValue(row());
+    jest.resetAllMocks(); db.userDeletionJob.findUnique.mockResolvedValue(null); db.$transaction.mockImplementation(async fn => fn(db)); db.user.findUnique.mockResolvedValue(row());
     db.candidate.findMany.mockResolvedValue([]); db.candidate.updateMany.mockResolvedValue({ count: 1 });
     db.role.findUniqueOrThrow.mockResolvedValue({ id: "candidate-role" }); db.user.create.mockResolvedValue(row());
   });
@@ -83,6 +83,11 @@ describe("UID synchronization and invitation policy (mock persistence only)", ()
     db.user.findUniqueOrThrow.mockResolvedValue(row());
     expect((await service.resolve(identity)).id).toBe("app-user");
     expect(db.user.findUniqueOrThrow.mock.calls[0][0].where).toEqual({ firebaseUid: identity.uid });
+  });
+  it("blocks a deleted Firebase UID before provisioning", async () => {
+    db.userDeletionJob.findUnique.mockResolvedValue({id:"deletion-tombstone"});
+    await expect(service.resolve(identity)).rejects.toMatchObject({code:"ACCOUNT_DISABLED"});
+    expect(db.user.create).not.toHaveBeenCalled();
   });
   it("rejects disabled PostgreSQL users", async () => {
     db.user.findUnique.mockResolvedValue(row({ status: "DISABLED" }));

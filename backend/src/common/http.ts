@@ -79,7 +79,11 @@ export class AllExceptionsFilter implements ExceptionFilter {
         message = typeof body === "string" ? body : String(body.message ?? message);
       }
     } else if (exception instanceof Prisma.PrismaClientKnownRequestError) {
-      if (exception.code === "P2002") {
+      if (["P1001", "P1002", "P1017", "P2024"].includes(exception.code)) {
+        status = HttpStatus.SERVICE_UNAVAILABLE;
+        code = "DATABASE_UNAVAILABLE";
+        message = "The server cannot reach its database. Your save is not confirmed. Keep your draft and retry when the connection returns.";
+      } else if (exception.code === "P2002") {
         status = HttpStatus.CONFLICT;
         code = "CONFLICT";
         message = "A record with these details already exists.";

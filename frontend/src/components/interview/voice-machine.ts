@@ -44,6 +44,7 @@ export interface VoiceMachine {
 }
 
 export type VoiceEvent =
+  | {type:"RESTORE_DRAFT";draft:Pick<VoiceMachine,"draft"|"originalTranscript"|"interimTranscript"|"cleanedTranscript"|"inputMode"|"hasUnfinalized">}
   | { type: "START" }
   | { type: "QUESTION_READY" }
   | { type: "TTS_STARTED" }
@@ -85,6 +86,14 @@ const ALLOWED: Record<VoiceState, VoiceEvent["type"][]> = {
 export const initialVoice = (index = 0): VoiceMachine => ({ status: "idle", index, draft: "", inputMode: "voice", timedOut: false, playId: 0 });
 
 export function voiceReducer(s: VoiceMachine, e: VoiceEvent): VoiceMachine {
+  if (e.type === "RESTORE_DRAFT") {
+    if (!["idle", "awaiting_candidate", "answer_review", "error"].includes(s.status)) return s;
+    const text = (value: unknown) => typeof value === "string" ? value : undefined;
+    return { ...s, draft: text(e.draft.draft) ?? "", inputMode: e.draft.inputMode === "typed" ? "typed" : "voice",
+      originalTranscript: text(e.draft.originalTranscript), interimTranscript: text(e.draft.interimTranscript),
+      cleanedTranscript: text(e.draft.cleanedTranscript), hasUnfinalized: e.draft.hasUnfinalized === true,
+      status: "answer_review", notice: "Recovered draft. Review before confirming; it is not saved to the server yet." };
+  }
   if (!ALLOWED[s.status].includes(e.type)) {
     if (process.env.NODE_ENV !== "production") console.debug(`[interview] ignored ${e.type} in ${s.status}`);
     return s;

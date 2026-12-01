@@ -38,6 +38,21 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); delete window.SpeechRecognition; delete window.SpeechSynthesisUtterance; delete window.speechSynthesis; vi.useRealTimers(); });
 describe("candidate answer lifecycle with mocked browser events", () => {
+  it("restores only the current question's unexpired opt-in draft and requires confirmation", async () => {
+    const key='ios-draft:fictional-session:fictional-q1';
+    sessionStorage.setItem(key,JSON.stringify({expiresAt:Date.now()+60000,value:{draft:'Unsaved fictional response',inputMode:'typed'}}));
+    const save=vi.fn();setup({variant:'session',sessionId:'fictional-session',onAnswerConfirmed:save});
+    fireEvent.click(screen.getByRole('button',{name:'Restore unsaved draft'}));await flush();
+    expect(screen.getByRole('textbox',{name:'Your answer'}).value).toBe('Unsaved fictional response');
+    expect(save).not.toHaveBeenCalled();
+    cleanup();sessionStorage.removeItem(key);
+  });
+  it("removes expired drafts instead of offering them for restoration", async () => {
+    const key='ios-draft:fictional-session:fictional-q1';
+    sessionStorage.setItem(key,JSON.stringify({expiresAt:Date.now()-1,value:{draft:'Expired',inputMode:'typed'}}));
+    setup({variant:'session',sessionId:'fictional-session'});await flush();
+    expect(screen.queryByRole('button',{name:'Restore unsaved draft'})).toBeNull();expect(sessionStorage.getItem(key)).toBeNull();
+  });
   it("preserves original, previews formatting, requires confirmation, and submits one snapshot", async () => {
     let resolveSave; const save = vi.fn(() => new Promise(resolve => { resolveSave = resolve; })); setup({ onAnswerConfirmed: save }); await begin(); await answer();
     expect(screen.getByRole("textbox", { name: "Your answer" }).value).toBe("i used react"); expect(save).not.toHaveBeenCalled();

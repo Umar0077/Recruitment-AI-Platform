@@ -46,6 +46,8 @@ export interface DeepgramStartOptions extends RecognitionOptions, STTCallbacks {
 }
 
 function wsOriginFromApiBase(): string {
+  const configured=process.env.NEXT_PUBLIC_STT_WS_ORIGIN?.trim();
+  if(configured){const url=new URL(configured);if(!["ws:","wss:"].includes(url.protocol))throw new Error("STT WebSocket origin must use ws or wss.");return url.origin;}
   try {
     if (typeof window !== "undefined" && API_BASE_URL.startsWith("/")) {
       return window.location.origin.replace(/^http/i, "ws");

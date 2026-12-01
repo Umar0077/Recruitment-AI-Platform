@@ -1,4 +1,6 @@
 "use client";
+import { CreateStaffAccountModal } from "./create-staff-account-modal";
+import { DeletionOperations } from "./deletion-operations";
 import { useUserProfile } from "@/lib/auth/user-profile";
 /** API mode: full user & role management, interview setup (published question sets), and settings. */
 import Link from "@/components/navigation/link";
@@ -14,10 +16,7 @@ import { ApiErrorPanel, errorText } from "@/components/api/query-state";
 import { Pager, useDebounced } from "./common";
 import { UserDeletionDialog } from "./user-deletion-dialog";
 import {
-  useCreateUser,
-  useJobRoles,
   useQuestionSets,
-  useStaffAssignees,
   useUpdateUser,
   useUpdateUserProfile,
   useUserDetail,
@@ -26,7 +25,7 @@ import {
 import { useAuth } from "@/lib/auth/auth-provider";
 import { useDemoStore } from "@/lib/demo/store";
 import { TRACK_LABEL } from "@/lib/api/labels";
-import type { CandidateTrack, RoleCode, StaffUser } from "@/lib/api/types";
+import type { RoleCode, StaffUser } from "@/lib/api/types";
 import { formatDate, formatDateTime, timeAgo } from "@/lib/utils";
 
 const ROLE_LABEL: Record<RoleCode, string> = {
@@ -62,10 +61,7 @@ export function ApiTeam() {
     },
     canManage,
   );
-  const rolesQuery = useJobRoles();
-  const assigneesQuery = useStaffAssignees(canManage);
   const update = useUpdateUser();
-  const create = useCreateUser();
   const updateProfile = useUpdateUserProfile();
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -76,19 +72,6 @@ export function ApiTeam() {
   const [selectedRoles, setSelectedRoles] = useState<RoleCode[]>([]);
   const [toggling, setToggling] = useState<StaffUser | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-
-  // Create user form state
-  const [cName, setCName] = useState("");
-  const [cEmail, setCEmail] = useState("");
-  const [cRole, setCRole] = useState<RoleCode>("CANDIDATE");
-  const [cPassword, setCPassword] = useState("");
-  const [cPhone, setCPhone] = useState("");
-  const [cLocation, setCLocation] = useState("");
-  const [cTrack, setCTrack] = useState<CandidateTrack>("CSR_FRESHER");
-  const [cJobRoleId, setCJobRoleId] = useState("");
-  const [cAssigneeId, setCAssigneeId] = useState("unassigned");
-  const [cFirebase, setCFirebase] = useState(true);
-  const [cCreateApp, setCCreateApp] = useState(true);
 
   // Edit profile form state
   const [eName, setEName] = useState("");
@@ -113,58 +96,6 @@ export function ApiTeam() {
 
   const all = users.data?.items ?? [];
   const rows = view === "staff" ? all.filter((u) => u.roles.some((r) => r !== "CANDIDATE")) : all;
-
-  const matchingRoles = (rolesQuery.data ?? []).filter((r) => r.track === cTrack);
-  const activeJobRoleId = matchingRoles.some((r) => r.id === cJobRoleId) ? cJobRoleId : (matchingRoles[0]?.id ?? "");
-
-  const resetCreateForm = () => {
-    setCName("");
-    setCEmail("");
-    setCRole("CANDIDATE");
-    setCPassword("");
-    setCPhone("");
-    setCLocation("");
-    setCTrack("CSR_FRESHER");
-    setCJobRoleId("");
-    setCAssigneeId("unassigned");
-    setCFirebase(true);
-    setCCreateApp(true);
-    create.reset();
-  };
-
-  const handleCreateUser = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (create.isPending) return;
-    create.mutate(
-      {
-        displayName: cName.trim(),
-        email: cEmail.trim(),
-        role: cRole,
-        ...(cPassword ? { password: cPassword } : {}),
-        ...(cRole === "CANDIDATE"
-          ? {
-              category: cTrack,
-              ...(cPhone.trim() ? { phone: cPhone.trim() } : {}),
-              ...(cLocation.trim() ? { location: cLocation.trim() } : {}),
-              createFirebaseUser: cFirebase,
-              createApplication: cCreateApp,
-              ...(cCreateApp && activeJobRoleId ? { jobRoleId: activeJobRoleId } : {}),
-              ...(cCreateApp && cAssigneeId !== "unassigned" ? { assignedRecruiterId: cAssigneeId } : {}),
-            }
-          : {}),
-      },
-      {
-        onSuccess: (created) => {
-          toast.success("User created in PostgreSQL.", {
-            description: `${created.displayName ?? created.email} (${created.isFirebaseBacked ? "Firebase + PostgreSQL" : created.isAdminCredential ? "Local Staff Account" : "Invited"})`,
-          });
-          setCreateOpen(false);
-          resetCreateForm();
-        },
-        onError: (err) => toast.error("User creation failed.", { description: errorText(err) }),
-      },
-    );
-  };
 
   const saveRoles = () =>
     editingRoles &&
@@ -213,11 +144,10 @@ export function ApiTeam() {
     <div>
       <PageHeader
         title="Users & HR Team"
-        description="Create candidate or staff accounts, synchronize Firebase Authentication, manage roles, deactivate access, or execute policy-safe deletion."
+        description="Manage internal staff access. Candidate invitations are available in Candidates."
         actions={
           <Button
             onClick={() => {
-              resetCreateForm();
               setCreateOpen(true);
             }}
           >
@@ -375,126 +305,7 @@ export function ApiTeam() {
         )}
       </GlassCard>
 
-      {/* Create User Modal */}
-      <Dialog open={createOpen} onOpenChange={(o) => !create.isPending && setCreateOpen(o)}>
-        <DialogContent
-          title="Create User Account"
-          description="Persist a new Candidate (with optional Firebase Authentication & initial application) or local HR staff account."
-          size="md"
-        >
-          <form id="create-user-form" onSubmit={handleCreateUser} className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <Label htmlFor="cu-name">Full name</Label>
-                <Input id="cu-name" required minLength={2} maxLength={120} value={cName} onChange={(e) => setCName(e.target.value)} placeholder="e.g., Ayesha Khan" />
-              </div>
-              <div>
-                <Label htmlFor="cu-email">Email</Label>
-                <Input id="cu-email" type="email" required maxLength={200} value={cEmail} onChange={(e) => setCEmail(e.target.value)} placeholder="candidate@example.com" />
-              </div>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Select
-                label="Account Role"
-                value={cRole}
-                onValueChange={(v) => setCRole(v as RoleCode)}
-                options={[
-                  { value: "CANDIDATE", label: "Candidate (Firebase / Portal)" },
-                  { value: "RECRUITER", label: "Recruiter (Local Staff Auth)" },
-                  { value: "HR_MANAGER", label: "HR Manager (Local Staff Auth)" },
-                  { value: "REVIEWER", label: "Reviewer (Local Staff Auth)" },
-                ]}
-              />
-              <div>
-                <Label htmlFor="cu-pass">{cRole === "CANDIDATE" ? "Portal password (optional, 8+ chars)" : "Temporary password (required, 14+ chars)"}</Label>
-                <Input
-                  id="cu-pass"
-                  type="password"
-                  required={cRole !== "CANDIDATE"}
-                  minLength={cRole === "CANDIDATE" ? 8 : 14}
-                  maxLength={128}
-                  value={cPassword}
-                  onChange={(e) => setCPassword(e.target.value)}
-                  autoComplete="new-password"
-                  placeholder={cRole === "CANDIDATE" ? "Leave empty for Google/link sign-in" : "Upper, lower, digit, symbol (14+ chars)"}
-                />
-              </div>
-            </div>
-
-            {cRole === "CANDIDATE" && (
-              <div className="space-y-3 rounded-xl border border-subtle bg-overlay/[0.02] p-3.5">
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <Label htmlFor="cu-phone">Phone (optional)</Label>
-                    <Input id="cu-phone" maxLength={30} value={cPhone} onChange={(e) => setCPhone(e.target.value)} />
-                  </div>
-                  <div>
-                    <Label htmlFor="cu-loc">Location (optional)</Label>
-                    <Input id="cu-loc" maxLength={120} value={cLocation} onChange={(e) => setCLocation(e.target.value)} />
-                  </div>
-                </div>
-
-                <label className="flex items-center gap-2.5 text-sm">
-                  <Checkbox checked={cFirebase} onCheckedChange={(v) => setCFirebase(v === true)} />
-                  Provision Firebase Authentication identity immediately
-                </label>
-
-                <label className="flex items-center gap-2.5 text-sm">
-                  <Checkbox checked={cCreateApp} onCheckedChange={(v) => setCCreateApp(v === true)} />
-                  Create initial Job Application record in Pipeline
-                </label>
-
-                {cCreateApp && (
-                  <div className="grid gap-3 pt-1 sm:grid-cols-3">
-                    <Select
-                      label="Candidate Track"
-                      value={cTrack}
-                      onValueChange={(v) => { setCTrack(v as CandidateTrack); setCJobRoleId(""); }}
-                      options={[
-                        { value: "CSR_FRESHER", label: "CSR Fresher" },
-                        { value: "EXPERIENCED_FE_CLOSER", label: "Experienced FE Closer" },
-                      ]}
-                    />
-                    <Select
-                      label="Job Role"
-                      value={activeJobRoleId}
-                      onValueChange={setCJobRoleId}
-                      options={matchingRoles.map((r) => ({ value: r.id, label: r.title }))}
-                    />
-                    <Select
-                      label="Assign Recruiter"
-                      value={cAssigneeId}
-                      onValueChange={setCAssigneeId}
-                      options={[
-                        { value: "unassigned", label: "Unassigned" },
-                        ...(assigneesQuery.data ?? []).map((s) => ({
-                          value: s.id,
-                          label: s.displayName ?? s.email ?? s.id.slice(0, 8),
-                        })),
-                      ]}
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
-            {create.isError && (
-              <p role="alert" className="text-sm text-red-700 dark:text-red-200">
-                {errorText(create.error)}
-              </p>
-            )}
-          </form>
-          <DialogFooter>
-            <Button variant="secondary" disabled={create.isPending} onClick={() => setCreateOpen(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" form="create-user-form" loading={create.isPending}>
-              Create &amp; Persist User
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <CreateStaffAccountModal open={createOpen} onOpenChange={setCreateOpen} />
 
       {/* View User Detail Modal */}
       <Dialog open={!!viewingId} onOpenChange={(o) => !o && setViewingId(null)}>
@@ -623,6 +434,7 @@ export function ApiTeam() {
       />
 
       {/* Explicit Policy-Safe User Deletion Dialog */}
+      <DeletionOperations />
       <UserDeletionDialog userId={deletingId} open={!!deletingId} onOpenChange={(o) => !o && setDeletingId(null)} />
     </div>
   );

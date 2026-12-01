@@ -235,6 +235,7 @@ export class InterviewsService {
           microphoneGranted: dto.microphoneConsent,
           screenGranted: dto.screenConsent,
           monitoringGranted: dto.monitoringConsent ?? false,
+          systemAudioGranted: dto.systemAudioConsent ?? false,
         },
       });
       await this.audit.record(

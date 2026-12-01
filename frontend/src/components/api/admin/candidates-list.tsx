@@ -1,4 +1,7 @@
 "use client";
+import { PasswordInput } from "@/components/ui/password-input";
+import { UserDeletionDialog } from "./user-deletion-dialog";
+import { DeletionOperations } from "./deletion-operations";
 /** API mode: candidate/application list with creation modal, server-side search, recruiter filter, sorting and pagination. */
 import Link from "@/components/navigation/link";
 import { useMemo, useState } from "react";
@@ -161,7 +164,7 @@ function CreateCandidateModal({
           {createPortalAccount && (
             <div>
               <Label htmlFor="cand-pw">Temporary password (optional — min 10 chars, otherwise random initial credential)</Label>
-              <Input id="cand-pw" type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Leave blank for random credential" />
+              <PasswordInput id="cand-pw" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Leave blank for random credential" />
             </div>
           )}
         </div>
@@ -200,6 +203,8 @@ export function ApiCandidatesList() {
   const [limit, setLimit] = useState(12);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
+  const [deletingUser, setDeletingUser] = useState<string|null>(null);
+  const canDelete = !!profile?.permissions.includes("candidates:delete");
   const term = useDebounced(search.trim());
 
   const from = useMemo(() => (dateRange === "all" ? undefined : new Date(Date.now() - Number(dateRange) * 86400000).toISOString()), [dateRange]);
@@ -250,6 +255,7 @@ export function ApiCandidatesList() {
 
   return (
     <div>
+      <DeletionOperations />
       <PageHeader
         title="Candidates"
         description="Review and manage applicants throughout their recruitment journey."
@@ -314,6 +320,7 @@ export function ApiCandidatesList() {
                     <th>Recruitment stage</th>
                     <th>Account</th>
                     <th>{sortHeader("statusChangedAt", "Last updated")}</th>
+                    {canDelete && <th>Account actions</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -357,6 +364,7 @@ export function ApiCandidatesList() {
                           )}
                         </td>
                         <td className="whitespace-nowrap text-fg-muted">{timeAgo(a.statusChangedAt)}</td>
+                        {canDelete && <td>{a.candidate.userId && !a.candidate.user?.deletedAt && <Button variant="danger" size="sm" onClick={e=>{e.stopPropagation();setDeletingUser(a.candidate.userId!);}}>Delete User</Button>}</td>}
                       </tr>
                     );
                   })}
@@ -381,6 +389,7 @@ export function ApiCandidatesList() {
                       <span className="text-xs text-fg-muted">Updated {timeAgo(a.statusChangedAt)}</span>
                     </span>
                   </Link>
+                  {canDelete && a.candidate.userId && !a.candidate.user?.deletedAt && <Button variant="danger" size="sm" className="mb-3 ml-4" onClick={()=>setDeletingUser(a.candidate.userId!)}>Delete User</Button>}
                 </li>
               ))}
             </ul>
@@ -388,6 +397,7 @@ export function ApiCandidatesList() {
           </>
         )}
       </GlassCard>
+      <UserDeletionDialog userId={deletingUser} open={!!deletingUser} onOpenChange={open=>{if(!open)setDeletingUser(null)}} />
       <Drawer open={filtersOpen} onOpenChange={setFiltersOpen} title="Filters" description="Narrow the candidate list">
         <div className="space-y-3 p-5">
           {filterControls}

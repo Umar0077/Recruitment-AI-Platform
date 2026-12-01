@@ -1,3 +1,5 @@
+import { UserDeletionModule } from "./modules/user-deletion/user-deletion.module";
+import { UserDeletionService } from "./modules/user-deletion/user-deletion.service";
 import "reflect-metadata";
 import { Logger, Module } from "@nestjs/common";
 import { ConfigModule, ConfigService } from "@nestjs/config";
@@ -14,7 +16,7 @@ import { AssessmentService } from "./modules/assessment/assessment.service";
  * scheduler, but as a single repeatable BullMQ job so several API replicas never duplicate work.
  * Set JOBS_IN_PROCESS=false on the API when this worker runs.
  */
-@Module({ imports: [ConfigModule.forRoot({ isGlobal: true, validate: validateEnv }), DatabaseModule, MaintenanceModule, AssessmentWorkerModule] })
+@Module({ imports: [ConfigModule.forRoot({ isGlobal: true, validate: validateEnv }), DatabaseModule, MaintenanceModule, AssessmentWorkerModule, UserDeletionModule] })
 class WorkerModule {}
 
 async function main() {
@@ -30,9 +32,10 @@ async function main() {
   const connection = { host: config.get("REDIS_HOST", { infer: true }), port: config.get("REDIS_PORT", { infer: true }), password: config.get("REDIS_PASSWORD", { infer: true }) || undefined };
   const maintenance = ctx.get(MaintenanceService);
   const assessments = ctx.get(AssessmentService);
+  const deletions = ctx.get(UserDeletionService);
   const assessmentQueue = new Queue("interviewos-assessments", { connection });
   await assessmentQueue.upsertJobScheduler("assessments", { every: 15000 }, { name: "drain", opts: { removeOnComplete: 100, removeOnFail: 500 } });
-  const assessmentWorker = new Worker("interviewos-assessments", () => assessments.runOnce(), { connection, concurrency: 1 });
+  const assessmentWorker = new Worker("interviewos-assessments", async () => { await deletions.runOnce(); await assessments.runOnce(); }, { connection, concurrency: 1 });
   assessmentWorker.on("failed", () => logger.error("Assessment drain failed; durable job state retained"));
 
   const queue = new Queue("interviewos-maintenance", { connection });

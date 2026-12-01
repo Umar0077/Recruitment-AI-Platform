@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -51,6 +52,7 @@ vi.mock("@/lib/demo/store", () => ({
 vi.mock("@/lib/api/endpoints", () => ({
   api: {
     users: {
+      deletionJobs: async()=>[],
       deletionPreview: (...args) => fixture.deletionPreviewMock(...args),
     },
   },
@@ -191,7 +193,7 @@ it("passes active search filters to both usePipelineCounts and useApplications i
 
 it("shows Add Candidate button in ApiCandidatesList and opens creation dialog", async () => {
   const user = userEvent.setup();
-  render(<ApiCandidatesList />);
+  render(<QueryClientProvider client={new QueryClient()}><ApiCandidatesList /></QueryClientProvider>);
   await user.click(screen.getByRole("button", { name: "Add Candidate" }));
   expect(screen.getByText("Add Candidate & Application")).toBeTruthy();
 });
@@ -208,7 +210,7 @@ it("shows Create User and Delete actions in ApiTeam", async () => {
     blockers: [],
   });
   const user = userEvent.setup();
-  render(<ApiTeam />);
+  render(<QueryClientProvider client={new QueryClient()}><ApiTeam /></QueryClientProvider>);
   await user.click(screen.getByRole("button", { name: "Create User" }));
-  expect(screen.getByText("Create User Account")).toBeTruthy();
+  expect(screen.getByText("Create Staff Account")).toBeTruthy();
 });

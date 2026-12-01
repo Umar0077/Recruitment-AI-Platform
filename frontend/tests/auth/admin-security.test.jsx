@@ -32,12 +32,12 @@ describe("Admin Account Security password policy and Show/Hide toggles", () => {
   it("validates accepted and rejected passwords consistently with backend policy", () => {
     expect(validateAdminPassword("Admin@123")).toBeNull();
     expect(validateAdminPassword("Hello#12")).toBeNull();
-    expect(validateAdminPassword("UPPER@12")).toBeNull();
+    expect(validateAdminPassword("UPPER@12")).toMatch(/lowercase/i);
 
     expect(validateAdminPassword("admin@123")).toMatch(/uppercase/i);
     expect(validateAdminPassword("Admin123")).toMatch(/special character/i);
     expect(validateAdminPassword("Admin@abc")).toMatch(/number/i);
-    expect(validateAdminPassword("Ab@123")).toMatch(/at least 8/i);
+    expect(validateAdminPassword("Ab@123")).toMatch(/8-128/i);
   });
 
   it("hides all 3 password fields by default, toggles each independently, and preserves values", () => {

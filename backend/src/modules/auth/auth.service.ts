@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { HttpStatus, Injectable, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { ConfigService } from "@nestjs/config";
@@ -25,6 +26,8 @@ export class AuthService {
    * New users get ONLY the CANDIDATE role. Staff roles are granted solely by an administrator.
    */
   async resolve(identity: VerifiedIdentity): Promise<AuthUser> {
+    const tombstone = await this.prisma.userDeletionJob.findUnique({ where: { firebaseUidHash: createHash("sha256").update(identity.uid).digest("hex") }, select: { id: true } });
+    if (tombstone) throw new AppError("ACCOUNT_DISABLED", "This account has been removed or is pending removal.", HttpStatus.FORBIDDEN);
     const displayName = identity.name?.trim() || null;
     let user = await this.prisma.user.findUnique({ where: { firebaseUid: identity.uid }, include: this.include });
 
@@ -32,6 +35,8 @@ export class AuthService {
       // Identity is keyed ONLY by the verified Firebase UID. Users are never merged by email.
       const candidateRole = await this.prisma.role.findUniqueOrThrow({ where: { code: "CANDIDATE" } });
       user = await this.prisma.$transaction(async (tx) => {
+        const removed = await tx.userDeletionJob.findUnique({where:{firebaseUidHash:createHash("sha256").update(identity.uid).digest("hex")},select:{id:true}});
+        if (removed) throw new AppError("ACCOUNT_DISABLED", "This account has been removed.", HttpStatus.FORBIDDEN);
         const created = await tx.user.create({
         data: {
           firebaseUid: identity.uid,

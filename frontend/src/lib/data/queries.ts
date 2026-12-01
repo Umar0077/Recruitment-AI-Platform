@@ -4,6 +4,7 @@
  * so caching, deduplication and invalidation behave the same everywhere.
  * The backend stays authoritative: mutations only report success after the server confirms.
  */
+import { useEffect } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api, type ApplicationQuery, type InterviewQuery, type PipelineFilterQuery } from "@/lib/api/endpoints";
 import type { CandidateTrack, HrReviewStatus, RecruitmentStatus, RoleCode, SaveAnswerInput, StaffUser } from "@/lib/api/types";
@@ -212,7 +213,7 @@ export function useJobRoles() {
 
 /** After any HR mutation: refresh every view that shows recruitment state, so screens stay consistent. */
 function refreshRecruitment(qc: QueryClient, applicationId?: string) {
-  for (const key of [["applications"], ["interviews"], ["interview"], ["assessments"], ["assessment"], ["pipeline"], ["analytics"], ["notifications"], ["users"], ["admin-accounts"]]) {
+  for (const key of [["candidates"], ["user-deletions"], ["applications"], ["interviews"], ["interview"], ["assessments"], ["assessment"], ["pipeline"], ["analytics"], ["notifications"], ["users"], ["admin-accounts"]]) {
     void qc.invalidateQueries({ queryKey: key });
   }
   if (applicationId) void qc.invalidateQueries({ queryKey: qk.application(applicationId) });
@@ -292,7 +293,7 @@ export function useUpdateUserProfile() {
 export function useDeleteUser() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ userId, reason }: { userId: string; reason?: string }) => api.users.remove(userId, { confirm: true, reason }),
+    mutationFn: ({ userId, previewToken, password }: { userId: string; previewToken: string; password?: string }) => api.users.remove(userId, { confirm: true, confirmation: "DELETE", previewToken, password }),
     onSuccess: () => refreshRecruitment(qc),
   });
 }
@@ -332,7 +333,7 @@ export function useSetCandidateAccountStatus(applicationId?: string) {
 export function useDeleteCandidateAccount() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ candidateId, reason }: { candidateId: string; reason?: string }) => api.candidates.deleteAccount(candidateId, { confirm: true, reason }),
+    mutationFn: ({ candidateId, previewToken, reason }: { candidateId: string; previewToken: string; reason?: string }) => api.candidates.deleteAccount(candidateId, { confirm: true, confirmation: "DELETE", previewToken, reason }),
     onSuccess: () => refreshRecruitment(qc),
   });
 }
@@ -357,5 +358,8 @@ export function useOpenReviewCount() {
 /** Consent is always loaded from PostgreSQL, including after refresh or another tab's withdrawal. */
 export function useServerConsent(interviewId?: string) {
   const ready = useReady();
-  return useQuery({ queryKey: ["interview-consent", interviewId], queryFn: ({ signal }) => api.interviews.getConsent(interviewId!, { signal }), enabled: ready && !!interviewId, staleTime: 0, refetchInterval: 10000 });
+  const result = useQuery({ queryKey: ["interview-consent", interviewId], queryFn: ({ signal }) => api.interviews.getConsent(interviewId!, { signal }), enabled: ready && !!interviewId, staleTime: 0, refetchInterval: 10000 });
+  const { refetch } = result;
+  useEffect(() => { const refresh = () => { if (interviewId) void refetch(); }; window.addEventListener("interview-consent-changed", refresh); return () => window.removeEventListener("interview-consent-changed", refresh); }, [interviewId, refetch]);
+  return result;
 }

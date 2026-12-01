@@ -427,7 +427,10 @@ export interface UserDeletionPreview {
     hrReviews: number;
     assessments: number;
   };
-  strategy: "hard_delete_disposable" | "anonymize_retain_history";
+  strategy: "permanent" | "hard_delete_disposable" | "anonymize_retain_history";
+  previewToken?: string;
+  requiresPassword?: boolean;
+  backupNotice?: string;
   canDirectDelete: boolean;
   canRequestDeletion: boolean;
   blockers: string[];
@@ -464,3 +467,5 @@ export interface JobRoleSummary {
   track: CandidateTrack;
   description: string | null;
 }
+
+export interface UserDeletionOperation { operationId: string; state: string; deleted: boolean; strategy: string; attempts: number; failureCode: string | null; nextAttemptAt: string | null; firebaseDeleted: boolean; storageDeleted: boolean; completedAt: string | null }

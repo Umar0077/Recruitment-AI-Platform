@@ -20,6 +20,7 @@ import { useCandidateFlow } from "@/lib/data/candidate-flow";
 import { useInterruptInterview, useInterviewDetail, useSaveAnswer, useStartInterview } from "@/lib/data/queries";
 import { useFlowGate } from "@/components/candidate/flow-gate";
 import { ApiErrorPanel, errorText } from "@/components/api/query-state";
+import { api } from "@/lib/api/endpoints";
 import { ApiError } from "@/lib/api/client";
 import type { InterviewQuestion } from "@/types";
 import type { AnswerTranscriptMetadata } from "@/services/speech/transcript";
@@ -197,7 +198,7 @@ function ApiSessionLoader() {
   if (!running.current && detail.data?.status === "IN_PROGRESS") running.current = detail.data;
   if (running.current) return <ApiSession key={running.current.interviewId} detail={running.current} />;
   if (gate) return wrap(gate);
-  if (status === "PENDING" && !f.consent) return <Blocked reason="consent" />;
+  if (["PENDING", "INTERRUPTED"].includes(status ?? "") && !f.consent) return <Blocked reason="consent" />;
   if (status === "SUBMITTED") return <Blocked reason="submitted" />;
   if (start.isError) return wrap(<ApiErrorPanel error={start.error} onRetry={() => start.mutate({ consent: status === "PENDING", resume: status === "INTERRUPTED" })} />);
   if (detail.isError) return wrap(<ApiErrorPanel error={detail.error} onRetry={() => void detail.refetch()} />);
@@ -235,6 +236,13 @@ function ApiSession({ detail }: { detail: Detail }) {
     try {
       await save.mutateAsync({ code: q.id, input });
     } catch (e) {
+      if(e instanceof ApiError && (e.status===0 || e.status>=500)) {
+        // A lost response is not proof of a failed commit. Read the authoritative answer first.
+        const latest=await api.interviews.get(interviewId).catch(()=>null);
+        const stored=latest?.questions.find(item=>item.code===q.id)?.answer;
+        if(stored?.transcript===text && stored.source===input.source){setSavedCount(latest!.completedQuestions);return;}
+        if(stored)throw new Error("A different confirmed answer is already saved. Reload to review it; your draft has not overwritten it.");
+      }
       // Paused from another tab: resume once, then save again (identical text is idempotent server-side).
       if (e instanceof ApiError && e.code === "INTERVIEW_NOT_ACTIVE" && /interrupted/i.test(e.message)) {
         try {

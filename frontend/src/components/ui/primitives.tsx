@@ -3,7 +3,7 @@
 import * as React from "react";
 import * as CheckboxPrimitive from "@radix-ui/react-checkbox";
 import * as SwitchPrimitive from "@radix-ui/react-switch";
-import { Check, Eye, EyeOff, Search } from "lucide-react";
+import { Check, Search } from "lucide-react";
 import { cn, initials } from "@/lib/utils";
 import type { Tone } from "@/lib/demo/statuses";
 
@@ -78,24 +78,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTML
 ));
 Textarea.displayName = "Textarea";
 
-export const PasswordInput = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(({ className, ...props }, ref) => {
-  const [show, setShow] = React.useState(false);
-  return (
-    <div className="relative">
-      <input ref={ref} type={show ? "text" : "password"} className={cn(fieldBase, "h-11 pr-11", className)} {...props} />
-      <button
-        type="button"
-        onClick={() => setShow((v) => !v)}
-        className="absolute right-1.5 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-lg text-fg-muted transition-colors hover:bg-overlay/5 hover:text-fg"
-        aria-label={show ? "Hide password" : "Show password"}
-        aria-pressed={show}
-      >
-        {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
-      </button>
-    </div>
-  );
-});
-PasswordInput.displayName = "PasswordInput";
+export { PasswordInput } from "./password-input";
 
 export function SearchInput({ className, ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
   return (

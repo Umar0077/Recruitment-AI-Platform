@@ -29,3 +29,25 @@ it("stops the loader and offers retry or alternative assessment after policy err
   expect(screen.queryByRole("button", { name: /Continue without recording/ })).toBeNull();
   expect(screen.getByRole("button", { name: /Request Alternative Assessment/ })).toBeTruthy();
 });
+it("saves explicit renewed consent, with optional audio independently selectable", async () => {
+  let current = { id: 'old', policyReference: enabled.policyReference, consentVersion: 'v2-recording-2026-11', cameraGranted: true, microphoneGranted: true, screenGranted: true, monitoringGranted: true, systemAudioGranted: false, withdrawnAt: '2026-01-01' };
+  apiRequest.mockImplementation(async (path, options) => {
+    if (path.endsWith('policy')) return { data: enabled };
+    if (path.endsWith('/consent')) {
+      if (options?.method === 'POST') current = { ...current, id: 'renewed', withdrawnAt: null, monitoringGranted: options.body.monitoringConsent, systemAudioGranted: options.body.systemAudioConsent };
+      return { data: current };
+    }
+    return { data: { recordings: [] } };
+  });
+  render(<RecordingSession sessionId="fictional">{() => <p>Interview questions</p>}</RecordingSession>);
+  await screen.findByText(/Recording consent must be reviewed again/);
+  const boxes = screen.getAllByRole('checkbox');
+  fireEvent.click(boxes[0]); fireEvent.click(boxes[2]); expect(boxes[2].checked).toBe(true); fireEvent.click(boxes[2]);
+  expect(screen.getByRole('button', { name: 'Start Screen Sharing' }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Review & Confirm Consent' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Start Screen Sharing' }).disabled).toBe(false));
+  expect(apiRequest).toHaveBeenCalledWith('/interviews/fictional/consent', expect.objectContaining({ method: 'POST', body: expect.objectContaining({ systemAudioConsent: false, interviewConsent: true }) }));
+  fireEvent.click(boxes[0]); window.dispatchEvent(new Event('focus'));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Start Screen Sharing' }).disabled).toBe(true));
+  expect(boxes[0].checked).toBe(false);
+});

@@ -160,53 +160,13 @@ describe("Admin & Recruiter repair unit guarantees (no database)", () => {
     await expect(service.deleteUser("super-admin-1", { confirm: true }, staffActor())).rejects.toMatchObject({ status: 409 });
   });
 
-  it("anonymizes candidate PII while retaining completed interviews/recordings/answers when deleting historical candidate", async () => {
-    const candUser = {
-      id: "cand-hist-1",
-      firebaseUid: "fbHistUid99999",
-      email: "history@example.test",
-      emailVerified: true,
-      displayName: "History Cand",
-      status: "ACTIVE",
-      lastLoginAt: null,
-      deletedAt: null,
-      createdAt: new Date(),
-      roles: [{ role: { code: "CANDIDATE" } }],
-      identities: [{ provider: "password" }],
-      candidate: { id: "cand-id-1", fullName: "History Cand", phone: null, location: null, category: "CSR_FRESHER", applications: [] },
-    };
-    const tx = {
-      adminCredential: { findUnique: jest.fn().mockResolvedValue(null) },
-      authIdentity: { deleteMany: jest.fn() },
-      notification: { deleteMany: jest.fn() },
-      user: { update: jest.fn() },
-      candidate: { update: jest.fn() },
-      application: { deleteMany: jest.fn() },
-    };
-    const db = {
-      user: { findUnique: jest.fn().mockResolvedValue(candUser) },
-      userRole: { count: jest.fn().mockResolvedValue(1) },
-      application: { count: jest.fn().mockResolvedValue(1) },
-      interviewSession: {
-        count: jest.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(1),
-      },
-      interviewAnswer: { count: jest.fn().mockResolvedValue(3) },
-      interviewRecording: { count: jest.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(0) },
-      hrReview: { count: jest.fn().mockResolvedValue(1) },
-      assessmentReport: { count: jest.fn().mockResolvedValue(1) },
-      hrRemark: { count: jest.fn().mockResolvedValue(0) },
-      $transaction: jest.fn(async (fn: (arg: typeof tx) => Promise<unknown>) => fn(tx)),
-    };
-    const firebase = { deleteUser: jest.fn().mockResolvedValue({ deleted: true }) };
-    const audit = { record: jest.fn() };
-    const service = new UsersService(db as never, audit as never, undefined, firebase as never);
-
-    const result = await service.deleteUser("cand-hist-1", { confirm: true, reason: "GDPR erasure" }, staffActor());
-    expect(result).toMatchObject({ deleted: true, strategy: "anonymize_retain_history", firebaseDeleted: true });
-    expect(firebase.deleteUser).toHaveBeenCalledWith("fbHistUid99999");
-    expect(tx.user.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ email: null, displayName: "Deleted Account", status: "DISABLED" }) }));
-    expect(tx.candidate.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ fullName: "Deleted Candidate", email: null }) }));
-    expect(tx.application.deleteMany).not.toHaveBeenCalled();
+  it("delegates permanent erasure and never reports queued cleanup as deleted", async () => {
+    const request = jest.fn().mockResolvedValue({operationId:"job-1",state:"DELETION_PENDING",deleted:false,strategy:"permanent"});
+    const service = new UsersService({} as never, {} as never, undefined, undefined, undefined, undefined, {request} as never);
+    const dto={confirm:true,confirmation:"DELETE",previewToken:"a".repeat(64)};
+    const ctx=staffActor();
+    expect(await service.deleteUser("candidate-1",dto,ctx)).toMatchObject({deleted:false,state:"DELETION_PENDING"});
+    expect(request).toHaveBeenCalledWith("candidate-1",dto,ctx.user);
   });
 
   it("auto-assigns scoped RECRUITER as assignedRecruiterId in CandidatesService.createCandidate", async () => {
